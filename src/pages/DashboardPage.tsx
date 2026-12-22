@@ -1,5 +1,7 @@
+import { TrafficModeControl } from "../components/TrafficModeControl";
+import { NodePicker } from "../components/NodePicker";
 import { ArrowDown, ArrowUp, Laptop, Network, Route, ServerCog, ShieldAlert, SlidersHorizontal, Workflow } from "lucide-react";
-import type { CoreState, CoreStatus, MihomoVersion, Profile, ProxyPathState, ProxyState, SystemProxyStatus, TrafficSnapshot, TunStatusSnapshot } from "../api/mihomo";
+import type { CoreMode, ProxiesResponse, CoreState, CoreStatus, MihomoVersion, Profile, ProxyPathState, ProxyState, SystemProxyStatus, TrafficSnapshot, TunStatusSnapshot } from "../api/mihomo";
 import type { Page } from "../components/Sidebar";
 import { useI18n } from "../i18n/I18nProvider";
 import { formatBytes, formatRate, latencyTone } from "../utils/format";
@@ -16,7 +18,7 @@ function chartPoints(snapshot: TrafficSnapshot | null, key: "up" | "down") {
 }
 
 function StateValue({ tone, children }: { tone: "success" | "warning" | "error" | "muted"; children: React.ReactNode }) {
-  return <span className={`state-value tone-${tone}`}><span className="state-dot" />{children}</span>;
+  return <span className={`state-value dashboard-state-value tone-${tone}`}><span className="state-dot" />{children}</span>;
 }
 
 function systemProxyLabel(snapshot: SystemProxyStatus | null, transitioning = false) {
@@ -80,7 +82,7 @@ function MioPathRail({ status, proxyStatus, tunStatus, currentNode, delay, proxy
   ] as const;
 
   return (
-    <section className="path-panel surface-panel" aria-labelledby="path-heading">
+    <section className="path-panel dashboard-path-panel surface-panel" aria-labelledby="path-heading">
       <div className="section-title-row"><div><h2 id="path-heading">{t("dashboard.path.title")}</h2><p>{t("dashboard.path.description")}</p></div></div>
       <ol className="mio-path-rail">
         {steps.map(({ label, detail, icon: Icon, tone }) => (
@@ -97,12 +99,12 @@ function MioPathRail({ status, proxyStatus, tunStatus, currentNode, delay, proxy
 function TrafficChart({ snapshot }: { snapshot: TrafficSnapshot | null }) {
   const { t } = useI18n();
   return (
-    <section className="traffic-panel surface-panel" aria-labelledby="traffic-heading">
+    <section className="traffic-panel dashboard-traffic-panel surface-panel" aria-labelledby="traffic-heading">
       <div className="section-title-row">
         <div><h2 id="traffic-heading">{t("dashboard.traffic.title")}</h2><p>{t("dashboard.traffic.last60Seconds")}</p></div>
         <div className="traffic-legend">
-          <span className="download"><ArrowDown size={13} />{formatRate(snapshot?.down)}</span>
-          <span className="upload"><ArrowUp size={13} />{formatRate(snapshot?.up)}</span>
+          <span className="download"><ArrowDown size={13} /><b>{formatRate(snapshot?.down)}</b></span>
+          <span className="upload"><ArrowUp size={13} /><b>{formatRate(snapshot?.up)}</b></span>
         </div>
       </div>
       <div className="traffic-plot">
@@ -139,7 +141,22 @@ export function DashboardPage({
   onRequestProxyTransition,
   onRequestTunTransition,
   onNavigate,
+<<<<<<< HEAD
+  modeBusy = false, onModeChange, proxies = null, proxySelectionBusy = false, onSelectNode, activeProfile = null,
+=======
+  modeBusy = false, onModeChange, proxies = null, proxySelectionBusy = false, onSelectNode, activeProfile = null, activeGroup = null,
+>>>>>>> a131c10b1e6f0d0a927fe847504073c7eec134b7
 }: {
+  modeBusy?: boolean;
+  onModeChange?: (mode: CoreMode) => Promise<void>;
+  proxies?: ProxiesResponse | null;
+  proxySelectionBusy?: boolean;
+  onSelectNode?: (group: string, node: string) => Promise<void>;
+  activeProfile?: Profile | null;
+<<<<<<< HEAD
+=======
+  activeGroup?: string | null;
+>>>>>>> a131c10b1e6f0d0a927fe847504073c7eec134b7
   status: CoreStatus | null;
   coreState: CoreState;
   version: MihomoVersion | null;
@@ -170,49 +187,65 @@ export function DashboardPage({
   const tunTransitioning = tunStatus?.projection === "waitingForService" || tunStatus?.projection === "enabling" || tunStatus?.projection === "disabling" || tunStatus?.projection === "recovering";
   const tunWillDisable = !tun.external && Boolean(tun.owned || tunStatus?.desiredEnabled);
   const coreTone = checking ? "muted" : coreState === "ready" ? "success" : coreState === "error" ? "error" : "warning";
+  const profileMatch = appliedProfileName && selectedProfile?.name ? selectedProfile.name === appliedProfileName ? "same" : "different" : "unknown";
 
   return (
-    <section className="page-stack dashboard-page">
+    <section className="page-stack dashboard-page" data-profile-match={profileMatch}>
       <header className="page-header compact-header">
         <div><h1>{t("dashboard.title")}</h1><p>{t("dashboard.description")}</p></div>
       </header>
 
-      {(error || tunError) && <div className="info-bar error" role="alert"><ShieldAlert size={16} /><span>{tunError ?? error}</span></div>}
+      {(error || tunError) && <div className="info-bar error dashboard-error-bar" role="alert"><ShieldAlert size={16} /><span>{tunError ?? error}</span></div>}
 
-      <div className="dashboard-upper">
-        <section className="surface-panel summary-panel" aria-labelledby="health-heading">
-          <div className="section-title-row"><div><h2 id="health-heading">{t("dashboard.health.title")}</h2><p>{version?.version ? `Mihomo ${version.version}` : t("dashboard.health.managedRuntime")}</p></div><StateValue tone={checking ? "muted" : healthy ? "success" : coreState === "error" ? "error" : "warning"}>{t(checking ? "dashboard.state.checking" : healthy ? "dashboard.state.healthy" : "dashboard.state.attention")}</StateValue></div>
-          <dl className="summary-list">
-            <div><dt>{t("dashboard.core")}</dt><dd><StateValue tone={coreTone}>{t(checking ? "dashboard.state.checking" : coreStateKey(coreState))}</StateValue></dd></div>
-            <div><dt>{t("dashboard.systemProxy")}</dt><dd><StateValue tone={proxy.tone}>{t(proxy.key)}</StateValue></dd></div>
-            <div><dt>TUN</dt><dd><StateValue tone={tun.tone}>{t(tun.key)}</StateValue></dd></div>
-            <div><dt>{t("dashboard.selectedNode")}</dt><dd>{currentNode ? <button className="inline-link" type="button" onClick={() => onNavigate("proxies")}>{currentNode}{delay === null ? "" : ` · ${delay} ms`}</button> : "—"}</dd></div>
-          </dl>
-          <div className="summary-actions">
-            <button className="secondary-button" type="button" onClick={onRequestProxyTransition} disabled={coreState !== "ready" || proxyBusy || proxy.external}>{t(proxyBusy ? "dashboard.action.working" : proxy.external ? "dashboard.action.externalProxy" : proxy.owned ? "dashboard.action.disableProxy" : "dashboard.action.enableProxy")}</button>
-            <button className="secondary-button" type="button" onClick={onRequestTunTransition} disabled={tunBusy || tunTransitioning || tun.external || (!tunWillDisable && coreState !== "ready")}>{t(tunBusy || tunTransitioning ? "dashboard.action.working" : tun.external ? "dashboard.action.externalTun" : tunWillDisable ? "dashboard.action.disableTun" : "dashboard.action.enableTun")}</button>
-          </div>
+      <div className="home-control-grid">
+        <section className="surface-panel home-card">
+          <div className="section-title-row"><h2>{t("home.subscription")}</h2><button type="button" className="quiet-button" onClick={() => onNavigate("profiles")}>{t("nav.profiles")} →</button></div>
+          <h3 className="home-value">{appliedProfileName ?? t("home.noSubscription")}</h3>
+          {activeProfile && <dl className="home-facts"><div><dt>{t("profiles.details.source")}</dt><dd>{(() => { try { return new URL(activeProfile.url).hostname; } catch { return "—"; } })()}</dd></div><div><dt>{t("profiles.details.nodeCount")}</dt><dd>{activeProfile.nodeCount ?? "—"}</dd></div></dl>}
+          <p className="home-caption">{t(appliedProfileName ? "home.subscriptionActive" : "home.subscriptionHint")}</p>
+          {!appliedProfileName && <button type="button" className="primary-button" onClick={() => onNavigate("profiles")}>{t("home.manageSubscriptions")}</button>}
         </section>
-
+        <section className="surface-panel home-card">
+          <div className="section-title-row"><h2>{t("dashboard.selectedNode")}</h2><button type="button" className="quiet-button" onClick={() => onNavigate("proxies")}>{t("nav.proxies")} →</button></div>
+          <div className="home-node-summary"><Network size={22} /><strong>{currentNode ?? "—"}</strong><span className={`latency-${latencyTone(delay)}`}>{delay === null ? "—" : `${delay} ms`}</span></div>
+<<<<<<< HEAD
+          {onSelectNode && <NodePicker data={proxies} busy={proxySelectionBusy} onSelect={onSelectNode} />}
+        </section>
+        <section className="surface-panel home-card">
+          <div className="section-title-row"><h2>{t("home.network")}</h2><dl className="home-core-state"><div><dt>{t("dashboard.core")}</dt><dd><StateValue tone={coreTone}>{t(checking ? "dashboard.state.checking" : coreStateKey(coreState))}</StateValue></dd></div></dl></div>
+          <dl className="home-network-row"><dt><span>{t("dashboard.systemProxy")}</span></dt><dd><StateValue tone={proxy.tone}>{t(proxy.key)}</StateValue></dd><button type="button" className="secondary-button" onClick={onRequestProxyTransition} disabled={coreState !== "ready" || proxyBusy || proxy.external}>{t(proxyBusy ? "dashboard.action.working" : proxy.external ? "dashboard.action.externalProxy" : proxy.owned ? "dashboard.action.disableProxy" : "dashboard.action.enableProxy")}</button></dl><p className="home-caption">{t("home.systemProxyHint")}</p>
+=======
+          {onSelectNode && <NodePicker data={proxies} busy={proxySelectionBusy} activeGroup={activeGroup} onSelect={onSelectNode} />}
+        </section>
+        <section className="surface-panel home-card">
+          <div className="section-title-row"><h2>{t("home.network")}</h2><dl className="home-core-state"><div><dt>{t("dashboard.core")}</dt><dd><StateValue tone={coreTone}>{t(checking ? "dashboard.state.checking" : coreStateKey(coreState))}</StateValue></dd></div></dl></div>
+          <dl className="home-network-row"><dt>{t("dashboard.systemProxy")}</dt><dd><StateValue tone={proxy.tone}>{t(proxy.key)}</StateValue></dd><button type="button" className="secondary-button" onClick={onRequestProxyTransition} disabled={coreState !== "ready" || proxyBusy || proxy.external}>{t(proxyBusy ? "dashboard.action.working" : proxy.external ? "dashboard.action.externalProxy" : proxy.owned ? "dashboard.action.disableProxy" : "dashboard.action.enableProxy")}</button></dl><p className="home-caption">{t("home.systemProxyHint")}</p>
+>>>>>>> a131c10b1e6f0d0a927fe847504073c7eec134b7
+          <div className="home-network-row"><div><strong>{t("home.tun")}</strong><p>{t("home.tunHint")}</p></div><button type="button" className="secondary-button" onClick={onRequestTunTransition} disabled={tunBusy || tunTransitioning || tun.external || (!tunWillDisable && coreState !== "ready")}>{t(tunBusy || tunTransitioning ? "dashboard.action.working" : tun.external ? "dashboard.action.externalTun" : tunWillDisable ? "dashboard.action.disableTun" : "dashboard.action.enableTun")}</button></div>
+          <button className="quiet-button" type="button" onClick={() => onNavigate("settings")}>{t("nav.settings")} →</button>
+        </section>
+        <section className="surface-panel home-card">
+          <div className="section-title-row"><h2>{t("proxies.mode.label")}</h2><Workflow size={18} /></div>
+<<<<<<< HEAD
+          {onModeChange && <TrafficModeControl mode={status?.mode ?? null} busy={modeBusy} onChange={onModeChange} />}
+=======
+          {onModeChange && <TrafficModeControl mode={status?.mode ?? null} busy={modeBusy} available={coreState === "ready"} onChange={onModeChange} />}
+>>>>>>> a131c10b1e6f0d0a927fe847504073c7eec134b7
+          <p className="home-caption">{t(status?.mode ? `proxies.mode.${status.mode}Description` : "home.modeUnavailable")}</p>
+          <p className="home-caption">{t("home.modeHint")}</p>
+        </section>
+      </div>
+      <div className="dashboard-metrics">
+        <div className="dashboard-metric surface-panel"><span>{t("dashboard.rate.down")}</span><strong>{formatRate(traffic?.down)}</strong></div>
+        <div className="dashboard-metric surface-panel"><span>{t("dashboard.rate.up")}</span><strong>{formatRate(traffic?.up)}</strong></div>
+        <button type="button" className="dashboard-metric surface-panel" onClick={() => onNavigate("connections")}><span>{t("dashboard.profile.connections")}</span><strong>{connectionCount ?? "—"}</strong></button>
+        <div className="dashboard-metric surface-panel"><span>{t("dashboard.profile.memory")}</span><strong>{formatBytes(memory)}</strong></div>
+      </div>
+      <TrafficChart snapshot={traffic} />
+      <details className="dashboard-path-details surface-panel">
+        <summary>{t("dashboard.hero.inspect")}</summary>
         <MioPathRail status={status} proxyStatus={proxyStatus} tunStatus={tunStatus} currentNode={currentNode} delay={delay} proxyPathState={proxyPathState} />
-      </div>
-
-      <div className="dashboard-lower">
-        <TrafficChart snapshot={traffic} />
-
-        <section className="surface-panel summary-panel" aria-labelledby="profile-heading">
-          <div className="section-title-row"><div><h2 id="profile-heading">{t("dashboard.profile.title")}</h2><p>{t("dashboard.profile.description")}</p></div><SlidersHorizontal size={17} /></div>
-          <dl className="summary-list">
-            <div><dt>{t("dashboard.profile.active")}</dt><dd>{appliedProfileName ? t("dashboard.profile.sessionValue", { name: appliedProfileName }) : "—"}</dd></div>
-            <div><dt>{t("dashboard.profile.selected")}</dt><dd>{selectedProfile?.name ?? "—"}</dd></div>
-            <div><dt>{t("dashboard.profile.mode")}</dt><dd>{status?.mode?.toUpperCase() ?? "—"}</dd></div>
-            <div><dt>{t("dashboard.profile.nodeCount")}</dt><dd>{selectedProfile?.nodeCount ?? "—"}</dd></div>
-            <div><dt>{t("dashboard.profile.connections")}</dt><dd>{connectionCount ?? "—"}</dd></div>
-            <div><dt>{t("dashboard.profile.memory")}</dt><dd>{formatBytes(memory)}</dd></div>
-          </dl>
-          <button className="secondary-button" type="button" onClick={() => onNavigate("profiles")}>{t("dashboard.profile.open")}</button>
-        </section>
-      </div>
+      </details>
     </section>
   );
 }

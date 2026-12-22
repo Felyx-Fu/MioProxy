@@ -1,8 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { Update, type DownloadEvent } from "@tauri-apps/plugin-updater";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
-import { mihomoApi, type CoreState, type CoreStatus, type CoreUpdateStatus, type MihomoVersion, type Profile, type ProxiesResponse, type ProxyPathState, type ProxyState, type ServiceConnectionStatus, type StartupSettings, type SystemProxyStatus, type TunStatusSnapshot, type UpdatePreferences, type UpdateStatus } from "./api/mihomo";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { mihomoApi, type CoreMode, type CoreState, type CoreStatus, type CoreUpdateStatus, type MihomoVersion, type Profile, type ProxiesResponse, type ProxyDelayContext, type ProxyPathState, type ProxyState, type ServiceConnectionStatus, type StartupSettings, type SystemProxyStatus, type TunStatusSnapshot, type UpdatePreferences, type UpdateStatus } from "./api/mihomo";
 import { Sidebar, type Page } from "./components/Sidebar";
 import { ToastHost, type ToastMessage, type ToastTone } from "./components/Feedback";
 import { PreviewTitleBar } from "./components/PreviewTitleBar";
@@ -22,8 +22,18 @@ import { useConnections } from "./hooks/useConnections";
 import { useTraffic } from "./hooks/useTraffic";
 import { useLogs } from "./hooks/useLogs";
 import { isNativeRuntime } from "./appearance/AppearanceProvider";
+import { useI18n } from "./i18n/I18nProvider";
+import { currentNodeDelayContext, proxyDelayBusyKey, proxyDelayKey } from "./utils/latency";
 
-export default function App() {
+export type AppInitialState = {
+  selectedProfileId?: string | null;
+  appliedProfileSession?: { id: string; name: string } | null;
+  diagnosticPath?: string | null;
+};
+
+export default function App({ initialState }: { initialState?: AppInitialState } = {}) {
+  const initialSelectedProfileId = initialState?.selectedProfileId ?? null;
+  const { t } = useI18n();
   const [page, setPage] = useState<Page>("home");
   const [status, setStatus] = useState<CoreStatus | null>(null);
   const [coreState, setCoreState] = useState<CoreState>("starting");
@@ -31,8 +41,8 @@ export default function App() {
   const [proxies, setProxies] = useState<ProxiesResponse | null>(null);
   const [activeProxyGroup, setActiveProxyGroup] = useState("PROXY");
   const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
-  const [appliedProfileSession, setAppliedProfileSession] = useState<{ id: string; name: string } | null>(null);
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(initialSelectedProfileId);
+  const [appliedProfileSession, setAppliedProfileSession] = useState<{ id: string; name: string } | null>(initialState?.appliedProfileSession ?? null);
   const [proxyStatus, setProxyStatus] = useState<SystemProxyStatus | null>(null);
   const [proxyState, setProxyState] = useState<ProxyState>("disabled");
   const [proxyPathState, setProxyPathState] = useState<ProxyPathState>("unknown");
@@ -42,13 +52,14 @@ export default function App() {
   const [profileBusyId, setProfileBusyId] = useState<string | null>(null);
   const [proxyLoading, setProxyLoading] = useState(false);
   const [proxyBusy, setProxyBusy] = useState<string | null>(null);
-  const [delayByProxy, setDelayByProxy] = useState<Record<string, number>>({});
-  const [delayStatusByProxy, setDelayStatusByProxy] = useState<Record<string, "available" | "unavailable">>({});
+  const [modeBusy, setModeBusy] = useState(false);
+  const [delayByKey, setDelayByKey] = useState<Record<string, number>>({});
+  const [delayStatusByKey, setDelayStatusByKey] = useState<Record<string, "available" | "unavailable">>({});
   const [error, setError] = useState<string | null>(null);
   const [coreRecoveryError, setCoreRecoveryError] = useState<string | null>(null);
   const [profilesLoaded, setProfilesLoaded] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ currentVersion: "0.9.2", updating: false, checkpoint: null, recoveryError: null });
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ currentVersion: "1.0.1", updating: false, checkpoint: null, recoveryError: null });
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateDownloading, setUpdateDownloading] = useState(false);
@@ -59,7 +70,7 @@ export default function App() {
   const [coreUpdate, setCoreUpdate] = useState<CoreUpdateStatus | null>(null);
   const [coreUpdateBusy, setCoreUpdateBusy] = useState(false);
   const [diagnosticBusy, setDiagnosticBusy] = useState(false);
-  const [diagnosticPath, setDiagnosticPath] = useState<string | null>(null);
+  const [diagnosticPath, setDiagnosticPath] = useState<string | null>(initialState?.diagnosticPath ?? null);
   const [serviceConnection, setServiceConnection] = useState<ServiceConnectionStatus | null>(null);
   const [serviceReconnectVisible, setServiceReconnectVisible] = useState(false);
   const [tunSnapshot, setTunSnapshot] = useState<TunStatusSnapshot | null>(null);
@@ -73,6 +84,16 @@ export default function App() {
   const tunActionInFlight = useRef(false);
   const tunRefreshInFlight = useRef<Promise<void> | null>(null);
   const proxyRequestInFlight = useRef(false);
+  const modeRequestInFlight = useRef(false);
+  const systemProxyRequestInFlight = useRef(false);
+  const systemProxyRefreshSequence = useRef(0);
+  const appMounted = useRef(true);
+  const coreStatusRefreshSequence = useRef(0);
+  const serviceRefreshSequence = useRef(0);
+  const proxyRefreshSequence = useRef(0);
+  const proxyDataAvailable = useRef(false);
+  const coreLifecycleGeneration = useRef(0);
+  const coreLifecycleState = useRef<CoreState>("starting");
   const coreReady = coreState === "ready";
   const traffic = useTraffic();
   const connections = useConnections(coreReady);
@@ -95,48 +116,112 @@ export default function App() {
     return /MioProxy Service|IPC|Named Pipe|命名管道|pipe|服务端身份/i.test(message);
   }
 
-  const refreshStatus = useCallback(async () => {
+  const applySystemProxyStatus = useCallback((next: SystemProxyStatus) => {
+    setProxyStatus(next);
+    setProxyState(next.enabled ? "enabled" : "disabled");
+  }, []);
+
+  const invalidateProxyRefreshes = useCallback(() => {
+    proxyRefreshSequence.current += 1;
+    proxyDataAvailable.current = false;
+    setProxies(null);
+    setProxyLoading(false);
+    setProxyPathState("unknown");
+  }, []);
+
+  const applyCoreLifecycleState = useCallback((next: CoreState) => {
+    if (coreLifecycleState.current === next) return;
+    coreLifecycleState.current = next;
+    coreLifecycleGeneration.current += 1;
+    if (next !== "ready") invalidateProxyRefreshes();
+  }, [invalidateProxyRefreshes]);
+
+  const invalidateCoreStatusRefreshes = useCallback(() => {
+    coreStatusRefreshSequence.current += 1;
+  }, []);
+
+  const refreshStatus = useCallback(async (): Promise<CoreStatus | null> => {
+    const sequence = ++coreStatusRefreshSequence.current;
+    const isCurrent = () => appMounted.current && sequence === coreStatusRefreshSequence.current;
     try {
       const next = await mihomoApi.status();
+      if (!isCurrent()) return next;
       setStatus(next);
+      applyCoreLifecycleState(next.state);
       setCoreState(next.state);
       setCoreRecoveryError(next.recoveryMessage ?? null);
-      if (next.state === "ready") {
-        setVersion(await mihomoApi.version());
-      } else {
+      if (next.state !== "ready") {
         setVersion(null);
+        return next;
       }
+
+      try {
+        const nextVersion = await mihomoApi.version();
+        if (isCurrent()) setVersion(nextVersion);
+      } catch (e) {
+        if (!isCurrent()) return next;
+        const message = errorMessage(e);
+        if (isServiceIpcFailure(message)) return null;
+        applyCoreLifecycleState("error");
+        setCoreState("error");
+        setCoreRecoveryError(message);
+        setError(message);
+        return null;
+      }
+      return next;
     } catch (e) {
+      if (!isCurrent()) return null;
       const message = errorMessage(e);
-      if (isServiceIpcFailure(message)) return;
+      if (isServiceIpcFailure(message)) return null;
+      applyCoreLifecycleState("error");
       setCoreState("error");
       setCoreRecoveryError(message);
       setError(message);
+      return null;
     }
-  }, []);
+  }, [applyCoreLifecycleState]);
 
-  const refreshProxies = useCallback(async () => {
-    setProxyLoading(true);
+  const refreshProxies = useCallback(async (options: { showLoading?: boolean } = {}): Promise<ProxiesResponse | null> => {
+    const sequence = ++proxyRefreshSequence.current;
+    const lifecycle = coreLifecycleGeneration.current;
+    const showLoading = options.showLoading ?? !proxyDataAvailable.current;
+    const isCurrent = () => appMounted.current
+      && sequence === proxyRefreshSequence.current
+      && lifecycle === coreLifecycleGeneration.current
+      && coreLifecycleState.current === "ready";
+    if (showLoading) setProxyLoading(true);
     try {
-      setProxies(await mihomoApi.proxies());
+      const next = await mihomoApi.proxies();
+      if (!isCurrent()) return next;
+      proxyDataAvailable.current = true;
+      setProxies(next);
+      return next;
     } catch (e) {
-      setError(errorMessage(e));
+      if (isCurrent()) setError(errorMessage(e));
+      return null;
     } finally {
-      setProxyLoading(false);
+      if (appMounted.current && sequence === proxyRefreshSequence.current) setProxyLoading(false);
     }
   }, []);
 
-  const refreshSystemProxy = useCallback(async () => {
+  const refreshSystemProxy = useCallback(async (force = false) => {
+    if (systemProxyRequestInFlight.current && !force) return null;
+    const sequence = ++systemProxyRefreshSequence.current;
     try {
       const next = await mihomoApi.systemProxyStatus();
-      setProxyStatus(next);
-      setProxyState(next.enabled ? "enabled" : "disabled");
+      if (appMounted.current && sequence === systemProxyRefreshSequence.current && (force || !systemProxyRequestInFlight.current)) {
+        applySystemProxyStatus(next);
+      }
+      return next;
     } catch (e) {
-      if (isServiceIpcFailure(errorMessage(e))) return;
+      if (!appMounted.current || sequence !== systemProxyRefreshSequence.current) return null;
+      if (systemProxyRequestInFlight.current && !force) return null;
+      if (isServiceIpcFailure(errorMessage(e))) return null;
       setProxyState("error");
       setError(errorMessage(e));
+      return null;
     }
-  }, []);
+  }, [applySystemProxyStatus]);
 
   const refreshStartup = useCallback(async () => {
     try {
@@ -164,9 +249,12 @@ export default function App() {
     return request;
   }, []);
 
-  const refreshServiceConnection = useCallback(async () => {
+  const refreshServiceConnection = useCallback(async (): Promise<ServiceConnectionStatus | null> => {
+    const sequence = ++serviceRefreshSequence.current;
+    const isCurrent = () => appMounted.current && sequence === serviceRefreshSequence.current;
     try {
       const next = await mihomoApi.serviceStatus();
+      if (!isCurrent()) return null;
       const recovered = serviceWasUnavailable.current && next.reachable;
       serviceWasUnavailable.current = !next.reachable && Boolean(next.error);
       setServiceConnection(next);
@@ -180,7 +268,7 @@ export default function App() {
       } else if (serviceOutageStartedAt.current === null) {
         serviceOutageStartedAt.current = Date.now();
         serviceNoticeTimer.current = window.setTimeout(() => {
-          if (serviceWasUnavailable.current) setServiceReconnectVisible(true);
+          if (appMounted.current && serviceWasUnavailable.current) setServiceReconnectVisible(true);
         }, 5000);
       }
       if (recovered) {
@@ -189,10 +277,26 @@ export default function App() {
         void refreshProxies();
         void refreshTun();
       }
+      return next;
     } catch {
-      serviceWasUnavailable.current = true;
+      if (isCurrent()) serviceWasUnavailable.current = true;
+      return null;
     }
   }, [refreshProxies, refreshStatus, refreshSystemProxy, refreshTun]);
+
+  useEffect(() => {
+    appMounted.current = true;
+    return () => {
+      appMounted.current = false;
+      coreStatusRefreshSequence.current += 1;
+      serviceRefreshSequence.current += 1;
+      proxyRefreshSequence.current += 1;
+      if (serviceNoticeTimer.current !== null) {
+        window.clearTimeout(serviceNoticeTimer.current);
+        serviceNoticeTimer.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     void refreshStatus();
@@ -351,19 +455,21 @@ export default function App() {
   useEffect(() => {
     void mihomoApi.profileList().then((next) => {
       setProfiles(next);
-      setSelectedProfileId((current) => current ?? next[0]?.id ?? null);
+      setSelectedProfileId((current) => current ?? initialSelectedProfileId ?? next[0]?.id ?? null);
       setProfilesLoaded(true);
     }).catch((e) => {
       setProfilesLoaded(true);
       setError(errorMessage(e));
     });
-  }, []);
+  }, [initialSelectedProfileId]);
 
   useLayoutEffect(() => {
     setSelectedProfileId((current) => current && profiles.some((profile) => profile.id === current)
       ? current
-      : profiles[0]?.id ?? null);
-  }, [profiles]);
+      : initialSelectedProfileId && profiles.some((profile) => profile.id === initialSelectedProfileId)
+        ? initialSelectedProfileId
+        : profiles[0]?.id ?? null);
+  }, [initialSelectedProfileId, profiles]);
 
   useEffect(() => {
     let active = true;
@@ -375,6 +481,8 @@ export default function App() {
         coreCrashPending.current = false;
         return;
       }
+      invalidateCoreStatusRefreshes();
+      applyCoreLifecycleState("stopped");
       setStatus((current) => current ? { ...current, state: "stopped", running: false } : current);
       setCoreState("stopped");
       setCoreRecoveryError(null);
@@ -387,6 +495,8 @@ export default function App() {
       if (!active) return;
       const message = "Mihomo 已异常退出，请检查日志或运行配置。";
       coreCrashPending.current = true;
+      invalidateCoreStatusRefreshes();
+      applyCoreLifecycleState("error");
       setStatus((current) => current ? { ...current, state: "error", running: false } : current);
       setCoreState("error");
       setCoreRecoveryError(message);
@@ -402,7 +512,7 @@ export default function App() {
       unlistenStopped?.();
       unlistenCrashed?.();
     };
-  }, [pushToast]);
+  }, [applyCoreLifecycleState, invalidateCoreStatusRefreshes, pushToast]);
 
   useEffect(() => {
     if (coreReady) void refreshProxies();
@@ -427,34 +537,68 @@ export default function App() {
       ? "PROXY"
       : selectableProxyGroups[0]?.[0] ?? null;
   const currentNode = resolvedProxyGroup ? proxies?.proxies[resolvedProxyGroup]?.now ?? null : null;
+  const currentDelayContext = useMemo<ProxyDelayContext | null>(() => {
+    return currentNodeDelayContext(proxies, resolvedProxyGroup, currentNode);
+  }, [
+    currentNode,
+    proxies?.proxies[currentNode ?? ""]?.type,
+    proxies?.proxies[currentNode ?? ""]?.["provider-name"],
+    proxies?.proxies[currentNode ?? ""]?.providerName,
+    proxies?.proxies[resolvedProxyGroup ?? ""]?.testUrl,
+    proxies?.proxies[resolvedProxyGroup ?? ""]?.expectedStatus,
+    proxies?.proxies[resolvedProxyGroup ?? ""]?.memberContexts?.[currentNode ?? ""]?.kind,
+    proxies?.proxies[resolvedProxyGroup ?? ""]?.memberContexts?.[currentNode ?? ""]?.provider,
+    proxies?.proxies[resolvedProxyGroup ?? ""]?.memberContexts?.[currentNode ?? ""]?.providerResolution,
+    proxies?.proxies[resolvedProxyGroup ?? ""]?.memberContexts?.[currentNode ?? ""]?.providerCandidates?.join("\u001f"),
+    resolvedProxyGroup,
+  ]);
+  const currentDelayKey = currentDelayContext ? proxyDelayKey(currentDelayContext) : null;
   useEffect(() => {
-    if (!coreReady || !currentNode) return;
+    if (!coreReady || !currentDelayContext || !currentDelayKey) return;
     let active = true;
     setProxyPathState("unknown");
-    void mihomoApi.proxyDelay(currentNode).then((result) => {
+    void mihomoApi.proxyDelay(currentDelayContext).then((result) => {
       if (!active) return;
-      setDelayByProxy((current) => ({ ...current, [currentNode]: result.delay }));
-      setDelayStatusByProxy((current) => ({ ...current, [currentNode]: "available" }));
+      setDelayByKey((current) => ({ ...current, [currentDelayKey]: result.delay }));
+      setDelayStatusByKey((current) => ({ ...current, [currentDelayKey]: "available" }));
       setProxyPathState("healthy");
     }).catch(() => {
       if (active) {
-        setDelayStatusByProxy((current) => ({ ...current, [currentNode]: "unavailable" }));
+        setDelayStatusByKey((current) => ({ ...current, [currentDelayKey]: "unavailable" }));
         setProxyPathState("unavailable");
       }
     });
     return () => { active = false; };
-  }, [coreReady, currentNode]);
+  }, [coreReady, currentDelayContext, currentDelayKey]);
 
   async function addProfile(name: string, url: string) {
     setError(null);
+    let profile: Profile;
     try {
-      const profile = await mihomoApi.profileAdd(name, url);
-      setProfiles((current) => [...current, profile]);
+      profile = await mihomoApi.profileAdd(name, url);
       setSelectedProfileId(profile.id);
       pushToast("success", "Profile 已添加");
     } catch (e) {
       setError(errorMessage(e));
       throw e;
+    }
+    setProfiles((current) => [...current, profile]);
+    setSelectedProfileId(profile.id);
+    setProfileBusyId(profile.id);
+    try {
+      const downloaded = await mihomoApi.profileDownload(profile.id);
+      setProfiles((current) => current.map((item) => item.id === profile.id ? downloaded : item));
+      await mihomoApi.profileApply(profile.id);
+      setAppliedProfileSession({ id: downloaded.id, name: downloaded.name });
+      const observed = await refreshStatus();
+      if (observed?.state === "ready") await refreshProxies({ showLoading: true });
+      pushToast("success", t("app.profile.imported"));
+    } catch (e) {
+      const message = errorMessage(e);
+      setError(message);
+      pushToast("error", t("app.profile.importFailed", { message }));
+    } finally {
+      setProfileBusyId(null);
     }
   }
 
@@ -482,7 +626,8 @@ export default function App() {
       setSelectedProfileId(id);
       const applied = profiles.find((profile) => profile.id === id);
       if (applied) setAppliedProfileSession({ id: applied.id, name: applied.name });
-      await refreshStatus();
+      const observed = await refreshStatus();
+      if (observed?.state === "ready") await refreshProxies({ showLoading: true });
       pushToast("success", "Profile 已通过 Mihomo 校验并加载");
     } catch (e) {
       const message = errorMessage(e);
@@ -530,19 +675,20 @@ export default function App() {
     }
   }
 
-  async function testProxyDelay(proxy: string) {
+  async function testProxyDelay(context: ProxyDelayContext) {
     if (proxyRequestInFlight.current) return;
     proxyRequestInFlight.current = true;
-    setProxyBusy(`delay:${proxy}`);
+    const delayKey = proxyDelayKey(context);
+    setProxyBusy(proxyDelayBusyKey(context));
     setError(null);
     try {
-      const result = await mihomoApi.proxyDelay(proxy);
-      setDelayByProxy((current) => ({ ...current, [proxy]: result.delay }));
-      setDelayStatusByProxy((current) => ({ ...current, [proxy]: "available" }));
-      if (proxy === currentNode) setProxyPathState("healthy");
+      const result = await mihomoApi.proxyDelay(context);
+      setDelayByKey((current) => ({ ...current, [delayKey]: result.delay }));
+      setDelayStatusByKey((current) => ({ ...current, [delayKey]: "available" }));
+      if (context.proxy === currentNode && context.group === resolvedProxyGroup) setProxyPathState("healthy");
     } catch (e) {
-      setDelayStatusByProxy((current) => ({ ...current, [proxy]: "unavailable" }));
-      if (proxy === currentNode) setProxyPathState("unavailable");
+      setDelayStatusByKey((current) => ({ ...current, [delayKey]: "unavailable" }));
+      if (context.proxy === currentNode && context.group === resolvedProxyGroup) setProxyPathState("unavailable");
     } finally {
       proxyRequestInFlight.current = false;
       setProxyBusy(null);
@@ -553,17 +699,29 @@ export default function App() {
     setProxyState(enabled ? "enabling" : "disabling");
     setSettingsBusy(true);
     setError(null);
+    let commandSucceeded = false;
     try {
-      const next = await mihomoApi.systemProxySetEnabled(enabled);
-      setProxyStatus(next);
-      setProxyState(next.enabled ? "enabled" : "disabled");
-      pushToast("success", next.enabled ? "系统代理已开启" : "系统代理已关闭");
+      await mihomoApi.systemProxySetEnabled(enabled);
+      commandSucceeded = true;
+      const observed = await refreshSystemProxy(true);
+      if (!observed) {
+        throw new Error("系统代理切换后无法刷新权威状态，暂时无法确认结果");
+      }
+      if (observed.enabled !== enabled) {
+        const observedLabel = observed.enabled ? "已开启" : "已关闭";
+        const expectedLabel = enabled ? "已开启" : "已关闭";
+        const message = `系统代理命令已返回成功，但权威状态仍为${observedLabel}（预期${expectedLabel}）`;
+        setError(message);
+        pushToast("error", message);
+        return;
+      }
+      pushToast("success", enabled ? "系统代理已开启" : "系统代理已关闭");
     } catch (e) {
       const message = errorMessage(e);
       setProxyState("error");
       setError(message);
       pushToast("error", `系统代理切换失败：${message}`);
-      await refreshSystemProxy();
+      if (!commandSucceeded) await refreshSystemProxy(true);
     } finally {
       setSettingsBusy(false);
     }
@@ -602,10 +760,13 @@ export default function App() {
   }
 
   async function requestSystemProxyTransition() {
-    if (settingsBusy) return;
+    if (settingsBusy || systemProxyRequestInFlight.current) return;
+    systemProxyRequestInFlight.current = true;
+    systemProxyRefreshSequence.current += 1;
+    setSettingsBusy(true);
     try {
       const current = await mihomoApi.systemProxyStatus();
-      setProxyStatus(current);
+      applySystemProxyStatus(current);
       if (current.owner === "external" || current.actualState === "externalEndpoint" || current.externalDetected) {
         pushToast("info", "检测到外部系统代理；MioProxy 未接管，也不会从此控件覆盖它。");
         return;
@@ -616,6 +777,31 @@ export default function App() {
       setProxyState("error");
       setError(message);
       pushToast("error", `读取系统代理状态失败：${message}`);
+    } finally {
+      systemProxyRequestInFlight.current = false;
+      setSettingsBusy(false);
+    }
+  }
+
+  async function setCoreMode(mode: CoreMode) {
+    if (modeBusy || modeRequestInFlight.current || status?.mode === mode) return;
+    modeRequestInFlight.current = true;
+    setModeBusy(true);
+    setError(null);
+    try {
+      await mihomoApi.setMode(mode);
+      const observed = await refreshStatus();
+      if (!observed || observed.mode !== mode) {
+        throw new Error(`Mihomo 模式切换后无法确认权威状态（预期 ${mode}）`);
+      }
+      pushToast("success", `Mihomo 模式已切换为 ${mode}`);
+    } catch (e) {
+      const message = errorMessage(e);
+      setError(message);
+      pushToast("error", message);
+    } finally {
+      modeRequestInFlight.current = false;
+      setModeBusy(false);
     }
   }
 
@@ -738,11 +924,11 @@ export default function App() {
       <div className="app-shell">
         <Sidebar page={page} onChange={setPage} />
         <main className="content" id="main-content">
-          {page === "home" && <DashboardPage status={status} coreState={coreState} version={version} proxyStatus={proxyStatus} proxyState={proxyState} tunStatus={tunSnapshot} tunBusy={tunBusy} traffic={traffic.snapshot} connectionCount={connectionCount} currentNode={currentNode} delay={currentNode ? delayByProxy[currentNode] ?? null : null} proxyPathState={proxyPathState} memory={connections.data?.memory ?? null} selectedProfile={selectedProfile} appliedProfileName={appliedProfileSession?.name ?? null} error={coreRecoveryError ?? error} tunError={tunError} onRequestProxyTransition={() => void requestSystemProxyTransition()} onRequestTunTransition={() => void requestTunTransition()} onNavigate={setPage} />}
+          {page === "home" && <DashboardPage status={status} coreState={coreState} version={version} proxyStatus={proxyStatus} proxyState={proxyState} tunStatus={tunSnapshot} tunBusy={tunBusy} traffic={traffic.snapshot} connectionCount={connectionCount} currentNode={currentNode} delay={currentDelayKey ? delayByKey[currentDelayKey] ?? null : null} proxyPathState={proxyPathState} memory={connections.data?.memory ?? null} selectedProfile={selectedProfile} appliedProfileName={appliedProfileSession?.name ?? null} error={coreRecoveryError ?? error} tunError={tunError} onRequestProxyTransition={() => void requestSystemProxyTransition()} onRequestTunTransition={() => void requestTunTransition()} onNavigate={setPage} />}
           {page === "connections" && <ConnectionsPage state={connections} onRefresh={connections.refresh} onClose={connections.closeConnection} onCloseAll={connections.closeAllConnections} />}
           {page === "logs" && <LogsPage state={logs} />}
           {page === "profiles" && <ProfilesPage profiles={profiles} selectedId={selectedProfileId} appliedId={appliedProfileSession?.id ?? null} busyId={profileBusyId} error={error} onSelect={setSelectedProfileId} onAdd={addProfile} onDownload={downloadProfile} onApply={applyProfile} onRemove={removeProfile} onNavigate={setPage} />}
-          {page === "proxies" && <ProxiesPage data={proxies} loading={proxyLoading} busyProxy={proxyBusy} delayByProxy={delayByProxy} delayStatusByProxy={delayStatusByProxy} profilesLoaded={profilesLoaded} profileCount={profiles.length} onRefresh={refreshProxies} onSelect={selectProxy} onDelay={testProxyDelay} />}
+          {page === "proxies" && <ProxiesPage data={proxies} mode={status?.mode ?? null} modeBusy={modeBusy} loading={proxyLoading} busyProxy={proxyBusy} delayByKey={delayByKey} delayStatusByKey={delayStatusByKey} profilesLoaded={profilesLoaded} profileCount={profiles.length} preferenceProfileId={appliedProfileSession?.id ?? selectedProfileId} onRefresh={() => void refreshProxies({ showLoading: true })} onModeChange={setCoreMode} onSelect={selectProxy} onDelay={testProxyDelay} />}
           {page === "rules" && <RulesPage running={coreReady} />}
           {page === "dns" && <DnsPage profileId={selectedProfileId} />}
           {page === "overrides" && <OverridesPage profileId={selectedProfileId} />}

@@ -4,27 +4,119 @@ mod windows_service_host {
         env,
         ffi::OsString,
         fs,
+        os::windows::process::CommandExt,
         path::{Path, PathBuf},
+        process::Command,
         sync::mpsc,
         thread,
         time::Duration,
     };
 
     use mioproxy_lib::service::{self, SERVICE_NAME};
+    use serde::Deserialize;
     use tokio::sync::watch;
     use windows_service::{
         define_windows_service,
         service::{
-            ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl,
-            ServiceExitCode, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus,
+            Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceControl,
+            ServiceControlAccept, ServiceErrorControl, ServiceExitCode, ServiceFailureActions,
+            ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus,
             ServiceType,
         },
         service_control_handler::{self, ServiceControlHandlerResult},
         service_dispatcher,
         service_manager::{ServiceManager, ServiceManagerAccess},
     };
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
     const SERVICE_DISPLAY_NAME: &str = "MioProxy Service";
+    const FAILURE_RESET_PERIOD_SECS: u64 = 60 * 60;
+    const FAILURE_RESTART_DELAYS_SECS: [u64; 3] = [5, 15, 30];
+    const UPDATER_INSTALLER_FLAG: &str = "/MIOPROXY_UPDATER";
+    const PRESERVE_STOPPED_INSTALLER_FLAG: &str = "/MIOPROXY_PRESERVE_STOPPED";
+    const UPDATE_CHECKPOINT_FILE: &str = "update-checkpoint.json";
+    // With this flag disabled, SCM only queues failure actions when the
+    // process exits without reporting SERVICE_STOPPED. Normal Stop/Shutdown
+    // therefore remains intentional, including installer and uninstall stops.
+    const FAILURE_ACTIONS_ON_NON_CRASH_FAILURES: bool = false;
+
+    #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+    #[serde(rename_all = "lowercase")]
+    enum UpdateInstallPhase {
+        Preparing,
+        Installing,
+        Restarting,
+        Completed,
+        Failed,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct UpdaterInstallCheckpoint {
+        previous_version: String,
+        target_version: String,
+        #[serde(default)]
+        service_was_running: bool,
+        #[serde(default)]
+        core_was_running: bool,
+        phase: UpdateInstallPhase,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum InstallStartPolicy {
+        StartService,
+        PreserveStoppedState,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ServiceRegistrationPlan {
+        Create,
+        ReuseExisting,
+    }
+
+    fn service_registration_plan(existing_service: bool) -> ServiceRegistrationPlan {
+        if existing_service {
+            ServiceRegistrationPlan::ReuseExisting
+        } else {
+            ServiceRegistrationPlan::Create
+        }
+    }
+
+    fn install_start_policy(
+        updater_invocation: bool,
+        preserve_stopped: bool,
+        checkpoint: Option<&UpdaterInstallCheckpoint>,
+    ) -> InstallStartPolicy {
+        let preserve_stopped_from_checkpoint = updater_invocation
+            && checkpoint.is_some_and(|checkpoint| {
+                matches!(
+                    checkpoint.phase,
+                    UpdateInstallPhase::Preparing
+                        | UpdateInstallPhase::Installing
+                        | UpdateInstallPhase::Restarting
+                ) && checkpoint.previous_version != checkpoint.target_version
+                    && !checkpoint.service_was_running
+                    && !checkpoint.core_was_running
+            });
+        if preserve_stopped || preserve_stopped_from_checkpoint {
+            InstallStartPolicy::PreserveStoppedState
+        } else {
+            InstallStartPolicy::StartService
+        }
+    }
+
+    fn read_updater_checkpoint(
+        data_dir: &Path,
+    ) -> Result<Option<UpdaterInstallCheckpoint>, String> {
+        let path = data_dir.join(UPDATE_CHECKPOINT_FILE);
+        match fs::read_to_string(&path) {
+            Ok(content) => serde_json::from_str(&content)
+                .map(Some)
+                .map_err(|error| format!("读取更新检查点失败：{error}")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("读取更新检查点失败：{error}")),
+        }
+    }
 
     pub fn main() -> Result<(), String> {
         let args = env::args_os().skip(1).collect::<Vec<_>>();
@@ -101,8 +193,15 @@ mod windows_service_host {
 
     #[cfg(test)]
     mod tests {
-        use super::{diagnostic_port, has_flag};
-        use std::ffi::OsString;
+        use super::{
+            configured_failure_actions, diagnostic_port, has_flag, install_start_policy,
+            service_registration_plan, InstallStartPolicy, ServiceRegistrationPlan,
+            UpdateInstallPhase, UpdaterInstallCheckpoint, FAILURE_ACTIONS_ON_NON_CRASH_FAILURES,
+            FAILURE_RESET_PERIOD_SECS, FAILURE_RESTART_DELAYS_SECS,
+            PRESERVE_STOPPED_INSTALLER_FLAG, UPDATER_INSTALLER_FLAG,
+        };
+        use std::{ffi::OsString, time::Duration};
+        use windows_service::service::{ServiceActionType, ServiceFailureResetPeriod};
 
         #[test]
         fn dispatcher_requires_explicit_service_mode() {
@@ -124,6 +223,133 @@ mod windows_service_host {
                 diagnostic_port(&[OsString::from("--port-diagnostics"), OsString::from("0")])
                     .is_err()
             );
+        }
+
+        fn checkpoint(
+            phase: UpdateInstallPhase,
+            service_was_running: bool,
+            core_was_running: bool,
+        ) -> UpdaterInstallCheckpoint {
+            UpdaterInstallCheckpoint {
+                previous_version: "1.0.2".to_string(),
+                target_version: "1.0.3".to_string(),
+                service_was_running,
+                core_was_running,
+                phase,
+            }
+        }
+
+        #[test]
+        fn updater_install_preserves_stopped_service_without_changing_fresh_install() {
+            let stopped = checkpoint(UpdateInstallPhase::Restarting, false, false);
+            assert_eq!(
+                install_start_policy(true, false, Some(&stopped)),
+                InstallStartPolicy::PreserveStoppedState
+            );
+            assert_eq!(
+                install_start_policy(false, false, Some(&stopped)),
+                InstallStartPolicy::StartService
+            );
+            assert!(has_flag(
+                &[OsString::from(UPDATER_INSTALLER_FLAG)],
+                UPDATER_INSTALLER_FLAG
+            ));
+        }
+
+        #[test]
+        fn updater_install_keeps_running_service_recovery_possible() {
+            let running = checkpoint(UpdateInstallPhase::Restarting, true, false);
+            assert_eq!(
+                install_start_policy(true, false, Some(&running)),
+                InstallStartPolicy::StartService
+            );
+            let running_core = checkpoint(UpdateInstallPhase::Restarting, false, true);
+            assert_eq!(
+                install_start_policy(true, false, Some(&running_core)),
+                InstallStartPolicy::StartService
+            );
+            assert_eq!(
+                install_start_policy(
+                    true,
+                    false,
+                    Some(&checkpoint(UpdateInstallPhase::Preparing, false, false))
+                ),
+                InstallStartPolicy::PreserveStoppedState
+            );
+            assert_eq!(
+                install_start_policy(
+                    true,
+                    false,
+                    Some(&checkpoint(UpdateInstallPhase::Completed, false, false))
+                ),
+                InstallStartPolicy::StartService
+            );
+            assert_eq!(
+                install_start_policy(true, false, None),
+                InstallStartPolicy::StartService
+            );
+        }
+
+        #[test]
+        fn manual_overlay_preserves_stopped_service_and_reuses_identity() {
+            assert_eq!(
+                install_start_policy(false, true, None),
+                InstallStartPolicy::PreserveStoppedState
+            );
+            assert_eq!(
+                install_start_policy(false, false, None),
+                InstallStartPolicy::StartService
+            );
+            assert_eq!(
+                service_registration_plan(false),
+                ServiceRegistrationPlan::Create
+            );
+            assert_eq!(
+                service_registration_plan(true),
+                ServiceRegistrationPlan::ReuseExisting
+            );
+            assert!(has_flag(
+                &[OsString::from(PRESERVE_STOPPED_INSTALLER_FLAG)],
+                PRESERVE_STOPPED_INSTALLER_FLAG
+            ));
+        }
+
+        #[test]
+        fn configures_bounded_failure_actions_with_terminal_noop() {
+            let configuration = configured_failure_actions();
+            assert_eq!(
+                configuration.reset_period,
+                ServiceFailureResetPeriod::After(Duration::from_secs(FAILURE_RESET_PERIOD_SECS))
+            );
+            let actions = configuration.actions.expect("failure actions configured");
+            assert_eq!(actions.len(), FAILURE_RESTART_DELAYS_SECS.len() + 1);
+            assert_eq!(
+                actions
+                    .iter()
+                    .map(|action| action.action_type)
+                    .collect::<Vec<_>>(),
+                vec![
+                    ServiceActionType::Restart,
+                    ServiceActionType::Restart,
+                    ServiceActionType::Restart,
+                    ServiceActionType::None,
+                ]
+            );
+            assert_eq!(
+                actions
+                    .iter()
+                    .map(|action| action.delay.as_secs())
+                    .collect::<Vec<_>>(),
+                vec![5, 15, 30, 0]
+            );
+            assert_eq!(actions.last().unwrap().action_type, ServiceActionType::None);
+        }
+
+        #[test]
+        fn excludes_intentional_stopped_status_from_failure_actions() {
+            let applies_to_non_crash_failures =
+                std::hint::black_box(FAILURE_ACTIONS_ON_NON_CRASH_FAILURES);
+            assert!(!applies_to_non_crash_failures);
         }
     }
 
@@ -183,6 +409,13 @@ mod windows_service_host {
         fs::create_dir_all(&data_dir).map_err(|e| format!("创建 Service 数据目录失败：{e}"))?;
         let data_dir =
             fs::canonicalize(&data_dir).map_err(|e| format!("解析 Service 数据目录失败：{e}"))?;
+        let preserve_stopped = has_flag(args, PRESERVE_STOPPED_INSTALLER_FLAG);
+        let start_policy = if has_flag(args, UPDATER_INSTALLER_FLAG) {
+            let checkpoint = read_updater_checkpoint(&data_dir)?;
+            install_start_policy(true, preserve_stopped, checkpoint.as_ref())
+        } else {
+            install_start_policy(false, preserve_stopped, None)
+        };
         let user_sid = option(args, "--user-sid").map(|value| value.to_string_lossy().into_owned());
         service::ensure_install_user_sid(&data_dir, user_sid.as_deref())?;
         service::ensure_install_token(&data_dir)?;
@@ -202,6 +435,9 @@ mod windows_service_host {
             }
             Err(error) => return Err(format!("打开现有 MioProxy Service 失败：{error}")),
         };
+        if existing_service.is_some() {
+            disable_service_start_for_maintenance()?;
+        }
         if existing_service.as_ref().is_some_and(|service| {
             service
                 .query_status()
@@ -253,14 +489,25 @@ mod windows_service_host {
             account_name: None,
             account_password: None,
         };
-        let service = match manager.create_service(&info, service_access) {
-            Ok(service) => service,
-            Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1073) => {
-                existing_service
-                    .take()
-                    .ok_or_else(|| "MioProxy Service 已存在，但无法重新打开它".to_string())?
+        let service = match service_registration_plan(existing_service.is_some()) {
+            ServiceRegistrationPlan::ReuseExisting => existing_service
+                .take()
+                .ok_or_else(|| "MioProxy Service 已存在，但无法重新打开它".to_string())?,
+            ServiceRegistrationPlan::Create => {
+                match manager.create_service(&info, service_access) {
+                    Ok(service) => service,
+                    Err(windows_service::Error::Winapi(error))
+                        if error.raw_os_error() == Some(1073) =>
+                    {
+                        manager
+                            .open_service(SERVICE_NAME, service_access)
+                            .map_err(|error| {
+                                format!("MioProxy Service 已存在，但无法重新打开它：{error}")
+                            })?
+                    }
+                    Err(error) => return Err(format!("创建 MioProxy Service 失败：{error}")),
+                }
             }
-            Err(error) => return Err(format!("创建 MioProxy Service 失败：{error}")),
         };
         service
             .change_config(&info)
@@ -268,12 +515,72 @@ mod windows_service_host {
         service
             .set_description("Owns MioProxy Mihomo, TUN, routes and recovery lifecycle")
             .map_err(|e| format!("写入 Service 描述失败：{e}"))?;
-        match service.start::<OsString>(&[]) {
-            Ok(()) => {}
-            Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1056) => {}
-            Err(error) => return Err(format!("启动 MioProxy Service 失败：{error}")),
+        configure_failure_actions(&service)?;
+        if start_policy == InstallStartPolicy::StartService {
+            match service.start::<OsString>(&[]) {
+                Ok(()) => {}
+                Err(windows_service::Error::Winapi(error))
+                    if error.raw_os_error() == Some(1056) => {}
+                Err(error) => return Err(format!("启动 MioProxy Service 失败：{error}")),
+            }
         }
         Ok(())
+    }
+
+    fn configured_failure_actions() -> ServiceFailureActions {
+        let mut actions = FAILURE_RESTART_DELAYS_SECS
+            .into_iter()
+            .map(|delay| ServiceAction {
+                action_type: ServiceActionType::Restart,
+                delay: Duration::from_secs(delay),
+            })
+            .collect::<Vec<_>>();
+        // Windows repeats the last action after cActions is exhausted. Keep
+        // the final action non-restarting so recovery remains bounded.
+        actions.push(ServiceAction {
+            action_type: ServiceActionType::None,
+            delay: Duration::default(),
+        });
+        ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(
+                FAILURE_RESET_PERIOD_SECS,
+            )),
+            reboot_msg: None,
+            command: None,
+            actions: Some(actions),
+        }
+    }
+
+    fn configure_failure_actions(service: &Service) -> Result<(), String> {
+        service
+            .update_failure_actions(configured_failure_actions())
+            .map_err(|error| format!("配置 MioProxy Service 自动恢复动作失败：{error}"))?;
+        service
+            .set_failure_actions_on_non_crash_failures(FAILURE_ACTIONS_ON_NON_CRASH_FAILURES)
+            .map_err(|error| format!("配置 MioProxy Service 停止语义失败：{error}"))
+    }
+
+    fn disable_service_start_for_maintenance() -> Result<(), String> {
+        let sc_path = env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join("System32")
+            .join("sc.exe");
+        let status = Command::new(sc_path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["config", SERVICE_NAME, "start=", "disabled"])
+            .status()
+            .map_err(|error| format!("禁用 MioProxy Service 自动启动失败：{error}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "禁用 MioProxy Service 自动启动失败，sc.exe 退出码：{}",
+                status
+                    .code()
+                    .map_or_else(|| "未知".to_string(), |code| code.to_string())
+            ))
+        }
     }
 
     fn uninstall(ignore_missing: bool) -> Result<(), String> {
@@ -291,6 +598,7 @@ mod windows_service_host {
             }
             Err(error) => return Err(format!("打开 MioProxy Service 失败：{error}")),
         };
+        disable_service_start_for_maintenance()?;
         let status = service
             .query_status()
             .map_err(|e| format!("查询 MioProxy Service 状态失败：{e}"))?;
@@ -390,16 +698,20 @@ mod windows_service_host {
             mihomo_path,
             shutdown_receiver,
         ));
-        let exit_code = if result.is_ok() { 0 } else { 1 };
-        let _ = status_handle.set_service_status(ServiceStatus {
-            service_type: ServiceType::OWN_PROCESS,
-            current_state: ServiceState::Stopped,
-            controls_accepted: ServiceControlAccept::empty(),
-            exit_code: ServiceExitCode::Win32(exit_code),
-            checkpoint: 0,
-            wait_hint: Duration::default(),
-            process_id: None,
-        });
+        if result.is_ok() {
+            // Only report SERVICE_STOPPED after a controlled shutdown. If the
+            // daemon fails, let the process exit without that status so SCM
+            // classifies it as a failure and applies the bounded policy.
+            let _ = status_handle.set_service_status(ServiceStatus {
+                service_type: ServiceType::OWN_PROCESS,
+                current_state: ServiceState::Stopped,
+                controls_accepted: ServiceControlAccept::empty(),
+                exit_code: ServiceExitCode::NO_ERROR,
+                checkpoint: 0,
+                wait_hint: Duration::default(),
+                process_id: None,
+            });
+        }
         result
     }
 }

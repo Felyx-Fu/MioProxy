@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export type CoreState = "stopped" | "starting" | "ready" | "error";
+export type CoreMode = "rule" | "global" | "direct";
 
 export type CoreStatus = {
   state: CoreState;
@@ -8,7 +9,7 @@ export type CoreStatus = {
   controller: string;
   configPath: string;
   mixedPort: number;
-  mode: string;
+  mode: CoreMode;
   recoveryMessage?: string | null;
 };
 export type ProxyState = "disabled" | "enabling" | "enabled" | "disabling" | "error";
@@ -44,15 +45,36 @@ export type MihomoVersion = {
   version?: string;
 };
 
+export type ProxyEntryKind = "ordinary" | "provider" | "group" | "builtin";
+
+export type ProviderResolution = "resolved" | "ambiguous" | "unresolved";
+
+export type ProxyMemberContext = {
+  kind: ProxyEntryKind;
+  provider?: string;
+  providerCandidates?: string[];
+  providerResolution?: ProviderResolution;
+};
+
 export type ProxyGroup = {
   type?: string;
   now?: string;
   all?: string[];
+  testUrl?: string;
+  expectedStatus?: string;
+  /** Backend-enriched, group-scoped provider/source identity. */
+  memberContexts?: Record<string, ProxyMemberContext>;
+  /** Mihomo exposes provider identity on provider-backed proxy entries. */
+  "provider-name"?: string;
+  /** Allows normalized fixtures/compatibility adapters to preserve the same identity. */
+  providerName?: string;
   history?: Array<{ time: string; delay: number }>;
 };
 
 export type ProxiesResponse = {
   proxies: Record<string, ProxyGroup>;
+  /** Explicit strategy-group order from the authoritative runtime config plus runtime-only groups. */
+  groupOrder?: string[];
 };
 
 export type MihomoRule = {
@@ -85,6 +107,15 @@ export type RuleProvidersResponse = Record<string, RuleProvider> | { providers?:
 
 export type DelayResponse = {
   delay: number;
+};
+
+export type ProxyDelayContext = {
+  group: string;
+  proxy: string;
+  provider?: string;
+  testUrl?: string;
+  expectedStatus?: string;
+  kind: ProxyEntryKind;
 };
 
 export type TrafficPoint = {
@@ -260,6 +291,7 @@ export const mihomoApi = {
   start: () => invoke<CoreStatus>("mihomo_start"),
   stop: () => invoke<CoreStatus>("mihomo_stop"),
   status: () => invoke<CoreStatus>("mihomo_status"),
+  setMode: (mode: CoreMode) => invoke<CoreStatus>("mihomo_set_mode", { mode }),
   version: () => invoke<MihomoVersion>("mihomo_version"),
   proxies: () => invoke<ProxiesResponse>("mihomo_proxies"),
   rules: () => invoke<RulesResponse>("mihomo_rules"),
@@ -267,7 +299,7 @@ export const mihomoApi = {
   ruleProviderUpdate: (name: string) => invoke<unknown>("mihomo_rule_provider_update", { name }),
   reload: () => invoke<unknown>("mihomo_reload"),
   selectProxy: (group: string, proxy: string) => invoke<unknown>("mihomo_select_proxy", { group, proxy }),
-  proxyDelay: (proxy: string, url?: string) => invoke<DelayResponse>("mihomo_proxy_delay", { proxy, url }),
+  proxyDelay: (request: ProxyDelayContext) => invoke<DelayResponse>("mihomo_proxy_delay", { request }),
   connections: () => invoke<ConnectionsResponse>("mihomo_connections"),
   closeConnection: (id: string) => invoke<void>("mihomo_close_connection", { id }),
   closeAllConnections: () => invoke<void>("mihomo_close_all_connections"),

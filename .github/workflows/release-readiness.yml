@@ -12,16 +12,18 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20.19.5
           cache: npm
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.93.0
+        uses: dtolnay/rust-toolchain@d8dfd7155fea72af4ad34a8fe97364d210e2d020 # 1.93.0
         with:
           targets: x86_64-pc-windows-msvc
           components: rustfmt, clippy
@@ -61,22 +63,41 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run locked source gates
+        shell: pwsh
         run: |
           npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run test:ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:release-manifest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo check --locked --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin mioproxy --bin mioproxy-service
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build unsigned Windows installers without publishing
         shell: pwsh
         run: |
           Remove-Item -LiteralPath './src-tauri/target/release/bundle' -Recurse -Force -ErrorAction SilentlyContinue
-          & npx tauri build --ci --no-sign --config '{"bundle":{"createUpdaterArtifacts":false}}'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $configPath = Join-Path $env:RUNNER_TEMP 'mioproxy-readiness-tauri-config.json'
+          $configJson = '{"bundle":{"createUpdaterArtifacts":false}}'
+          [IO.File]::WriteAllText($configPath, $configJson, [Text.UTF8Encoding]::new($false))
+          try {
+            & npx tauri build --ci --no-sign --config $configPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          finally {
+            if (Test-Path -LiteralPath $configPath) { Remove-Item -LiteralPath $configPath -Force }
+          }
 
       - name: Assert V1 Windows packaging is NSIS-only
         shell: pwsh
@@ -89,6 +110,15 @@ jobs:
         run: |
           $changes = git status --porcelain
           if ($changes) {
+            Write-Host '--- git status --porcelain ---'
             Write-Host $changes
+            Write-Host '--- git diff --stat ---'
+            git diff --stat
+            Write-Host '--- relevant textual diff ---'
+            git diff -- src-tauri/Cargo.toml src-tauri/gen/schemas/desktop-schema.json src-tauri/gen/schemas/windows-schema.json
+            Write-Host '--- relevant diff ignoring CR-at-EOL ---'
+            git diff --ignore-cr-at-eol -- src-tauri/Cargo.toml src-tauri/gen/schemas/desktop-schema.json src-tauri/gen/schemas/windows-schema.json
+            Write-Host '--- relevant diff ignoring whitespace at EOL ---'
+            git diff --ignore-space-at-eol -- src-tauri/Cargo.toml src-tauri/gen/schemas/desktop-schema.json src-tauri/gen/schemas/windows-schema.json
             throw "Release readiness validation mutated tracked or untracked repository files."
           }
