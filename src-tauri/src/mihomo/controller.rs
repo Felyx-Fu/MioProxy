@@ -1868,15 +1868,14 @@ mod tests {
         api_get_with_timeout_classified_at, classify_user_state,
         controller_failure_kind_for_status, controller_failure_readiness,
         controller_listener_conflict, delay_request_path, effective_delay_timeout_ms,
-        effective_delay_url, encode_path_segment,
-        expected_status_string, gui_status_is_authoritative, is_actual_proxy_provider,
-        listener_readiness, merge_runtime_proxy_group_context,
-        merge_runtime_proxy_group_context_from_config, normalize_mode, required_listener_ready,
-        runtime_proxy_member_context, selected_node_from_snapshot, strategy_group_order,
-        ControllerFailureKind, CoreReadiness, CoreStatus, CoreUserState, ProxyDelayRequest,
-        ProxyEntryKind, RuntimeProxyGroupConfig, DEFAULT_DELAY_URL,
-        DELAY_OUTER_TIMEOUT_BUFFER_MS, DELAY_TIMEOUT_MAX_MS, DELAY_TIMEOUT_MIN_MS,
-        DELAY_TIMEOUT_MS,
+        effective_delay_url, encode_path_segment, expected_status_string,
+        gui_status_is_authoritative, is_actual_proxy_provider, listener_readiness,
+        merge_runtime_proxy_group_context, merge_runtime_proxy_group_context_from_config,
+        normalize_mode, required_listener_ready, runtime_proxy_member_context,
+        selected_node_from_snapshot, strategy_group_order, ControllerFailureKind, CoreReadiness,
+        CoreStatus, CoreUserState, ProxyDelayRequest, ProxyEntryKind, RuntimeProxyGroupConfig,
+        DEFAULT_DELAY_URL, DELAY_OUTER_TIMEOUT_BUFFER_MS, DELAY_TIMEOUT_MAX_MS,
+        DELAY_TIMEOUT_MIN_MS, DELAY_TIMEOUT_MS,
     };
     use crate::config::{ListenerOwner, TcpListenerDiagnostic};
     use reqwest::StatusCode;
@@ -3001,10 +3000,9 @@ proxy-groups:
 
     #[test]
     fn controller_timeout_is_above_mihomo_delay_timeout() {
-        assert!(DELAY_OUTER_TIMEOUT_BUFFER_MS > 0);
+        const { assert!(DELAY_OUTER_TIMEOUT_BUFFER_MS > 0) };
         assert!(
-            effective_delay_timeout_ms(Some(DELAY_TIMEOUT_MAX_MS))
-                + DELAY_OUTER_TIMEOUT_BUFFER_MS
+            effective_delay_timeout_ms(Some(DELAY_TIMEOUT_MAX_MS)) + DELAY_OUTER_TIMEOUT_BUFFER_MS
                 > DELAY_TIMEOUT_MAX_MS
         );
     }
