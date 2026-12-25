@@ -114,6 +114,7 @@ export type ProxyDelayContext = {
   proxy: string;
   provider?: string;
   testUrl?: string;
+  timeoutMs?: number;
   expectedStatus?: string;
   kind: ProxyEntryKind;
 };
