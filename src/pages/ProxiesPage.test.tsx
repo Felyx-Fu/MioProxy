@@ -1,7 +1,8 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CoreMode, ProxiesResponse } from "../api/mihomo";
+import type { Mock } from "vitest";
+import type { CoreMode, ProxiesResponse, ProxyDelayContext } from "../api/mihomo";
 import { I18nProvider } from "../i18n/I18nProvider";
 import { proxyDelayKey } from "../utils/latency";
 import { ProxiesPage } from "./ProxiesPage";
@@ -82,9 +83,9 @@ const regionData: ProxiesResponse = {
 };
 
 function renderPage({
-  onDelay = vi.fn().mockResolvedValue(undefined),
-  onSelect = vi.fn().mockResolvedValue(undefined),
-  onModeChange = vi.fn().mockResolvedValue(undefined),
+  onDelay = vi.fn<(context: ProxyDelayContext) => Promise<void>>().mockResolvedValue(undefined),
+  onSelect = vi.fn<(group: string, proxy: string) => Promise<void>>().mockResolvedValue(undefined),
+  onModeChange = vi.fn<(mode: CoreMode) => Promise<void>>().mockResolvedValue(undefined),
   delayByKey = {},
   delayStatusByKey = {},
   pageData = data,
@@ -93,9 +94,9 @@ function renderPage({
   preferenceProfileId = "test-profile",
   profileCount = 1,
 }: {
-  onDelay?: ReturnType<typeof vi.fn>;
-  onSelect?: ReturnType<typeof vi.fn>;
-  onModeChange?: ReturnType<typeof vi.fn>;
+  onDelay?: Mock<(context: ProxyDelayContext) => Promise<void>>;
+  onSelect?: Mock<(group: string, proxy: string) => Promise<void>>;
+  onModeChange?: Mock<(mode: CoreMode) => Promise<void>>;
   delayByKey?: Record<string, number>;
   delayStatusByKey?: Record<string, "available" | "unavailable">;
   pageData?: ProxiesResponse | null;
@@ -188,9 +189,9 @@ describe("ProxiesPage strategy center", () => {
   });
 
   it("reorders groups from the keyboard handle without invoking runtime actions", () => {
-    const onSelect = vi.fn().mockResolvedValue(undefined);
-    const onModeChange = vi.fn().mockResolvedValue(undefined);
-    const onDelay = vi.fn().mockResolvedValue(undefined);
+    const onSelect = vi.fn<(group: string, proxy: string) => Promise<void>>().mockResolvedValue(undefined);
+    const onModeChange = vi.fn<(mode: CoreMode) => Promise<void>>().mockResolvedValue(undefined);
+    const onDelay = vi.fn<(context: ProxyDelayContext) => Promise<void>>().mockResolvedValue(undefined);
     renderPage({ onSelect, onModeChange, onDelay });
 
     fireEvent.keyDown(screen.getByLabelText(/Reorder Group B/), { key: "ArrowUp" });
@@ -203,9 +204,9 @@ describe("ProxiesPage strategy center", () => {
   });
 
   it("starts group dragging only from the handle and gives a drop target without changing runtime state", () => {
-    const onSelect = vi.fn().mockResolvedValue(undefined);
-    const onModeChange = vi.fn().mockResolvedValue(undefined);
-    const onDelay = vi.fn().mockResolvedValue(undefined);
+    const onSelect = vi.fn<(group: string, proxy: string) => Promise<void>>().mockResolvedValue(undefined);
+    const onModeChange = vi.fn<(mode: CoreMode) => Promise<void>>().mockResolvedValue(undefined);
+    const onDelay = vi.fn<(context: ProxyDelayContext) => Promise<void>>().mockResolvedValue(undefined);
     renderPage({ onSelect, onModeChange, onDelay });
 
     const groupBHandle = screen.getByLabelText(/Reorder Group B/);
@@ -241,7 +242,7 @@ describe("ProxiesPage strategy center", () => {
   });
 
   it("marks the runtime-selected node and selects the node through its group", () => {
-    const onSelect = vi.fn().mockResolvedValue(undefined);
+    const onSelect = vi.fn<(group: string, proxy: string) => Promise<void>>().mockResolvedValue(undefined);
     renderPage({ onSelect });
     const groupA = screen.getByRole("list", { name: /Group A/ });
     expect(within(groupA).getByText("Selected")).toBeInTheDocument();
@@ -251,7 +252,7 @@ describe("ProxiesPage strategy center", () => {
   });
 
   it("passes the active group context from card, toolbar, and context-menu latency actions", () => {
-    const onDelay = vi.fn().mockResolvedValue(undefined);
+    const onDelay = vi.fn<(context: ProxyDelayContext) => Promise<void>>().mockResolvedValue(undefined);
     renderPage({ onDelay });
     const card = cardContaining("same node");
 
@@ -280,7 +281,7 @@ describe("ProxiesPage strategy center", () => {
       testUrl: "https://a.example.test/204",
       kind: "provider" as const,
     };
-    const onDelay = vi.fn().mockResolvedValue(undefined);
+    const onDelay = vi.fn<(context: ProxyDelayContext) => Promise<void>>().mockResolvedValue(undefined);
     renderPage({ onDelay, delayByKey: { [proxyDelayKey(groupAContext)]: 111 } });
 
     fireEvent.click(screen.getByRole("button", { name: /Group B/ }));
@@ -425,7 +426,7 @@ describe("ProxiesPage strategy center", () => {
   });
 
   it("toggles favorites without selecting the node and filters the group to favorites", () => {
-    const onSelect = vi.fn().mockResolvedValue(undefined);
+    const onSelect = vi.fn<(group: string, proxy: string) => Promise<void>>().mockResolvedValue(undefined);
     renderPage({ pageData: regionData, onSelect });
     const card = cardContaining("HK-01 IEPL");
     const favorite = within(card).getByRole("button", { name: /Add HK-01 IEPL/ });
@@ -450,7 +451,7 @@ describe("ProxiesPage strategy center", () => {
   });
 
   it("keeps Favorites active and shows an empty state after removing the final favorite", () => {
-    const onSelect = vi.fn().mockResolvedValue(undefined);
+    const onSelect = vi.fn<(group: string, proxy: string) => Promise<void>>().mockResolvedValue(undefined);
     renderPage({ pageData: regionData, onSelect });
     const card = cardContaining("HK-01 IEPL");
     fireEvent.click(within(card).getByRole("button", { name: /Add HK-01 IEPL/ }));
@@ -485,7 +486,7 @@ describe("ProxiesPage strategy center", () => {
   });
 
   it("calls the mode change command with the selected mode and exposes contextual descriptions", () => {
-    const onModeChange = vi.fn().mockResolvedValue(undefined);
+    const onModeChange = vi.fn<(mode: CoreMode) => Promise<void>>().mockResolvedValue(undefined);
     renderPage({ onModeChange });
     expect(screen.getByTitle("Route traffic according to the configured rules.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Global/ }));
@@ -508,7 +509,7 @@ describe("ProxiesPage strategy center", () => {
   });
 
   it("keeps keyboard selection scoped to the expanded group", () => {
-    const onSelect = vi.fn().mockResolvedValue(undefined);
+    const onSelect = vi.fn<(group: string, proxy: string) => Promise<void>>().mockResolvedValue(undefined);
     renderPage({ onSelect });
     const card = cardContaining("same node");
     fireEvent.keyDown(card, { key: "Enter" });
