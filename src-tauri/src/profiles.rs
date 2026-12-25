@@ -209,6 +209,49 @@ fn decode_userinfo(value: &str, kind: &str, index: usize) -> Result<String, Stri
         .map_err(|_| format!("第 {index} 个 {kind} 节点用户信息不是有效 UTF-8"))
 }
 
+fn decode_base64_any(value: &str) -> Option<Vec<u8>> {
+    let compact = value.trim().trim_end_matches('/');
+    [
+        general_purpose::STANDARD.decode(compact.as_bytes()),
+        general_purpose::STANDARD_NO_PAD.decode(compact.as_bytes()),
+        general_purpose::URL_SAFE.decode(compact.as_bytes()),
+        general_purpose::URL_SAFE_NO_PAD.decode(compact.as_bytes()),
+    ]
+    .into_iter()
+    .find_map(Result::ok)
+}
+
+fn decode_base64_text(value: &str) -> Option<String> {
+    String::from_utf8(decode_base64_any(value)?).ok()
+}
+
+fn percent_decode_text(value: &str) -> Option<String> {
+    percent_decode_str(value)
+        .decode_utf8()
+        .map(|decoded| decoded.into_owned())
+        .ok()
+}
+
+fn unique_proxy_name(
+    candidate: Option<String>,
+    index: usize,
+    used_names: &mut HashSet<String>,
+) -> String {
+    let candidate = candidate
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| format!("Node {index}"));
+    if used_names.insert(candidate.clone()) {
+        return candidate;
+    }
+    for suffix in 2.. {
+        let unique = format!("{candidate} {suffix}");
+        if used_names.insert(unique.clone()) {
+            return unique;
+        }
+    }
+    unreachable!("the suffix loop always returns a unique name")
+}
+
 fn proxy_name(url: &Url, index: usize, used_names: &mut HashSet<String>) -> Result<String, String> {
     let candidate = url
         .fragment()
@@ -218,19 +261,47 @@ fn proxy_name(url: &Url, index: usize, used_names: &mut HashSet<String>) -> Resu
                 .map(|decoded| decoded.into_owned())
                 .map_err(|_| format!("第 {index} 个订阅节点名称不是有效 UTF-8"))
         })
-        .transpose()?
-        .filter(|fragment| !fragment.trim().is_empty())
-        .unwrap_or_else(|| format!("Node {index}"));
-    if used_names.insert(candidate.clone()) {
-        return Ok(candidate);
+        .transpose()?;
+    Ok(unique_proxy_name(candidate, index, used_names))
+}
+
+/// Shared ws/grpc transport options used by trojan/vmess URI parameters.
+fn apply_transport(map: &mut Mapping, url: &Url) {
+    let network = query_value(url, "type").unwrap_or_else(|| "tcp".to_string());
+    let lower = network.to_ascii_lowercase();
+    if lower != "tcp" {
+        set_string(map, "network", &lower);
     }
-    for suffix in 2.. {
-        let unique = format!("{candidate} {suffix}");
-        if used_names.insert(unique.clone()) {
-            return Ok(unique);
+    match lower.as_str() {
+        "ws" => {
+            let mut ws = Mapping::new();
+            if let Some(path) = query_value(url, "path") {
+                set_string(&mut ws, "path", path);
+            }
+            if let Some(host) = query_value(url, "host") {
+                let mut headers = Mapping::new();
+                set_string(&mut headers, "Host", host);
+                ws.insert(value_key("headers"), Value::Mapping(headers));
+            }
+            if !ws.is_empty() {
+                map.insert(value_key("ws-opts"), Value::Mapping(ws));
+            }
         }
+        "grpc" => {
+            if let Some(service) =
+                query_value(url, "serviceName").or_else(|| query_value(url, "path"))
+            {
+                let mut grpc = Mapping::new();
+                set_string(&mut grpc, "grpc-service-name", service);
+                map.insert(value_key("grpc-opts"), Value::Mapping(grpc));
+            }
+        }
+        _ => {}
     }
-    unreachable!("the suffix loop always returns a unique name")
+}
+
+fn skip_cert_verify(url: &Url) -> bool {
+    query_bool(url, "allowInsecure").or_else(|| query_bool(url, "insecure")) == Some(true)
 }
 
 fn proxy_base(url: &Url, name: String, proxy_type: &str) -> Result<Mapping, String> {
@@ -246,11 +317,363 @@ fn proxy_base(url: &Url, name: String, proxy_type: &str) -> Result<Mapping, Stri
     Ok(map)
 }
 
+fn apply_ss_plugin(map: &mut Mapping, plugin: &str, index: usize) -> Result<(), String> {
+    let mut parts = plugin.split(';');
+    let name = parts.next().unwrap_or_default().trim();
+    let mut options: Vec<(String, Option<String>)> = Vec::new();
+    for part in parts {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        match part.split_once('=') {
+            Some((key, value)) => options.push((key.trim().to_string(), Some(value.to_string()))),
+            None => options.push((part.to_string(), None)),
+        }
+    }
+    let option = |key: &str| {
+        options
+            .iter()
+            .find(|(candidate, _)| candidate == key)
+            .and_then(|(_, value)| value.clone())
+    };
+    let flag = |key: &str| options.iter().any(|(candidate, _)| candidate == key);
+    match name {
+        "obfs-local" | "simple-obfs" | "obfs" => {
+            set_string(map, "plugin", "obfs");
+            let mut opts = Mapping::new();
+            set_string(
+                &mut opts,
+                "mode",
+                option("obfs").unwrap_or_else(|| "http".to_string()),
+            );
+            if let Some(host) = option("obfs-host") {
+                set_string(&mut opts, "host", host);
+            }
+            map.insert(value_key("plugin-opts"), Value::Mapping(opts));
+            Ok(())
+        }
+        "v2ray-plugin" => {
+            set_string(map, "plugin", "v2ray-plugin");
+            let mut opts = Mapping::new();
+            set_string(
+                &mut opts,
+                "mode",
+                option("mode").unwrap_or_else(|| "websocket".to_string()),
+            );
+            if flag("tls") {
+                set_bool(&mut opts, "tls", true);
+            }
+            if let Some(host) = option("host") {
+                set_string(&mut opts, "host", host);
+            }
+            if let Some(path) = option("path") {
+                set_string(&mut opts, "path", path);
+            }
+            if let Some(mux) = option("mux").and_then(|value| value.parse::<i64>().ok()) {
+                opts.insert(value_key("mux"), Value::Number(mux.into()));
+            }
+            map.insert(value_key("plugin-opts"), Value::Mapping(opts));
+            Ok(())
+        }
+        other => Err(format!(
+            "第 {index} 个 Shadowsocks 节点插件暂不支持：{other}"
+        )),
+    }
+}
+
+fn parse_shadowsocks(
+    line: &str,
+    index: usize,
+    used_names: &mut HashSet<String>,
+) -> Result<Value, String> {
+    let rest = &line[line.find("://").map(|pos| pos + 3).unwrap_or(0)..];
+    let (body, fragment) = match rest.split_once('#') {
+        Some((body, fragment)) => (body, Some(fragment.to_string())),
+        None => (rest, None),
+    };
+    // Legacy form: ss://base64(method:password@host:port)#name (no '@' outside base64).
+    let decoded_legacy = if body.contains('@') {
+        None
+    } else {
+        decode_base64_text(body.trim_end_matches('/')).filter(|decoded| decoded.contains('@'))
+    };
+    let effective;
+    let url = if let Some(decoded) = decoded_legacy {
+        let (userinfo, hostport) = decoded
+            .rsplit_once('@')
+            .ok_or_else(|| format!("第 {index} 个 Shadowsocks 节点格式无效"))?;
+        let (method, password) = userinfo
+            .split_once(':')
+            .ok_or_else(|| format!("第 {index} 个 Shadowsocks 节点缺少加密方式或密码"))?;
+        effective = format!(
+            "ss://{}:{}@{}",
+            percent_encoding::utf8_percent_encode(method, percent_encoding::NON_ALPHANUMERIC),
+            percent_encoding::utf8_percent_encode(password, percent_encoding::NON_ALPHANUMERIC),
+            hostport
+        );
+        Url::parse(&effective).map_err(|_| format!("第 {index} 个 Shadowsocks 节点 URL 无效"))?
+    } else {
+        Url::parse(line).map_err(|_| format!("第 {index} 个 Shadowsocks 节点 URL 无效"))?
+    };
+    let name = unique_proxy_name(
+        fragment.and_then(|value| percent_decode_text(&value)),
+        index,
+        used_names,
+    );
+    let mut map = proxy_base(&url, name, "ss").map_err(|error| {
+        format!(
+            "第 {index} 个 Shadowsocks 节点{}",
+            error.trim_start_matches("订阅节点")
+        )
+    })?;
+    let (method, password) = if let Some(password) = url.password() {
+        (
+            decode_userinfo(url.username(), "Shadowsocks", index)?,
+            decode_userinfo(password, "Shadowsocks", index)?,
+        )
+    } else {
+        // SIP002: userinfo is base64url(method:password).
+        let raw = percent_decode_text(url.username()).unwrap_or_default();
+        let decoded = decode_base64_text(&raw).unwrap_or(raw);
+        decoded
+            .split_once(':')
+            .map(|(method, password)| (method.to_string(), password.to_string()))
+            .ok_or_else(|| format!("第 {index} 个 Shadowsocks 节点缺少加密方式或密码"))?
+    };
+    if method.trim().is_empty() || password.is_empty() {
+        return Err(format!("第 {index} 个 Shadowsocks 节点缺少加密方式或密码"));
+    }
+    set_string(&mut map, "cipher", method);
+    set_string(&mut map, "password", password);
+    set_bool(&mut map, "udp", true);
+    if let Some(plugin) = query_value(&url, "plugin") {
+        apply_ss_plugin(&mut map, &plugin, index)?;
+    }
+    Ok(Value::Mapping(map))
+}
+
+fn json_text(value: &serde_json::Value, key: &str) -> Option<String> {
+    match value.get(key) {
+        Some(serde_json::Value::String(text)) if !text.trim().is_empty() => Some(text.clone()),
+        Some(serde_json::Value::Number(number)) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+fn parse_vmess(
+    line: &str,
+    index: usize,
+    used_names: &mut HashSet<String>,
+) -> Result<Value, String> {
+    let rest = &line[line.find("://").map(|pos| pos + 3).unwrap_or(0)..];
+    let (body, fragment) = match rest.split_once('#') {
+        Some((body, fragment)) => (body, Some(fragment.to_string())),
+        None => (rest, None),
+    };
+    if body.contains('@') {
+        // URI form: vmess://uuid@host:port?security=&type=&host=&path=&tls=&sni=#name
+        let url = Url::parse(line).map_err(|_| format!("第 {index} 个 VMess 节点 URL 无效"))?;
+        let name = proxy_name(&url, index, used_names)?;
+        let mut map = proxy_base(&url, name, "vmess")?;
+        let uuid = decode_userinfo(url.username(), "VMess", index)?;
+        if uuid.is_empty() {
+            return Err(format!("第 {index} 个 VMess 节点缺少 UUID"));
+        }
+        set_string(&mut map, "uuid", uuid);
+        map.insert(value_key("alterId"), Value::Number(0.into()));
+        set_string(
+            &mut map,
+            "cipher",
+            query_value(&url, "security")
+                .or_else(|| query_value(&url, "encryption"))
+                .unwrap_or_else(|| "auto".to_string()),
+        );
+        set_bool(&mut map, "udp", true);
+        if query_value(&url, "tls").is_some_and(|value| value != "none")
+            || query_value(&url, "security").as_deref() == Some("tls")
+        {
+            set_bool(&mut map, "tls", true);
+        }
+        if let Some(value) = query_value(&url, "sni").or_else(|| query_value(&url, "host")) {
+            set_string(&mut map, "servername", value);
+        }
+        if skip_cert_verify(&url) {
+            set_bool(&mut map, "skip-cert-verify", true);
+        }
+        apply_transport(&mut map, &url);
+        set_alpn(&mut map, &url);
+        return Ok(Value::Mapping(map));
+    }
+    // Classic form: vmess://base64(JSON)
+    let decoded = decode_base64_text(body.trim_end_matches('/'))
+        .ok_or_else(|| format!("第 {index} 个 VMess 节点不是有效的 Base64 JSON"))?;
+    let json: serde_json::Value = serde_json::from_str(&decoded)
+        .map_err(|_| format!("第 {index} 个 VMess 节点不是有效的 Base64 JSON"))?;
+    let server =
+        json_text(&json, "add").ok_or_else(|| format!("第 {index} 个 VMess 节点缺少服务器地址"))?;
+    let port = json_text(&json, "port")
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or_else(|| format!("第 {index} 个 VMess 节点缺少有效端口"))?;
+    let uuid =
+        json_text(&json, "id").ok_or_else(|| format!("第 {index} 个 VMess 节点缺少 UUID"))?;
+    let name = unique_proxy_name(
+        fragment
+            .and_then(|value| percent_decode_text(&value))
+            .or_else(|| json_text(&json, "ps")),
+        index,
+        used_names,
+    );
+    let mut map = Mapping::new();
+    set_string(&mut map, "name", name);
+    set_string(&mut map, "type", "vmess");
+    set_string(&mut map, "server", server);
+    map.insert(value_key("port"), Value::Number(port.into()));
+    set_string(&mut map, "uuid", uuid);
+    let alter_id = json_text(&json, "aid")
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(0);
+    map.insert(value_key("alterId"), Value::Number(alter_id.into()));
+    set_string(
+        &mut map,
+        "cipher",
+        json_text(&json, "scy").unwrap_or_else(|| "auto".to_string()),
+    );
+    set_bool(&mut map, "udp", true);
+    let network = json_text(&json, "net")
+        .unwrap_or_else(|| "tcp".to_string())
+        .to_ascii_lowercase();
+    if network != "tcp" {
+        set_string(&mut map, "network", &network);
+    }
+    let tls = json_text(&json, "tls").is_some_and(|value| value.eq_ignore_ascii_case("tls"));
+    if tls {
+        set_bool(&mut map, "tls", true);
+    }
+    if let Some(value) = json_text(&json, "sni").or_else(|| json_text(&json, "host")) {
+        set_string(&mut map, "servername", value);
+    }
+    if let Some(value) = json_text(&json, "fp") {
+        set_string(&mut map, "client-fingerprint", value);
+    }
+    if let Some(value) = json_text(&json, "alpn") {
+        let values = value
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(|item| Value::String(item.to_string()))
+            .collect::<Vec<_>>();
+        if !values.is_empty() {
+            map.insert(value_key("alpn"), Value::Sequence(values));
+        }
+    }
+    let host = json_text(&json, "host");
+    let path = json_text(&json, "path");
+    match network.as_str() {
+        "ws" => {
+            let mut ws = Mapping::new();
+            if let Some(path) = path {
+                set_string(&mut ws, "path", path);
+            }
+            if let Some(host) = host {
+                let mut headers = Mapping::new();
+                set_string(&mut headers, "Host", host);
+                ws.insert(value_key("headers"), Value::Mapping(headers));
+            }
+            if !ws.is_empty() {
+                map.insert(value_key("ws-opts"), Value::Mapping(ws));
+            }
+        }
+        "h2" => {
+            let mut h2 = Mapping::new();
+            if let Some(host) = host {
+                h2.insert(
+                    value_key("host"),
+                    Value::Sequence(
+                        host.split(',')
+                            .map(str::trim)
+                            .filter(|item| !item.is_empty())
+                            .map(|item| Value::String(item.to_string()))
+                            .collect(),
+                    ),
+                );
+            }
+            if let Some(path) = path {
+                set_string(&mut h2, "path", path);
+            }
+            if !h2.is_empty() {
+                map.insert(value_key("h2-opts"), Value::Mapping(h2));
+            }
+        }
+        "grpc" => {
+            if let Some(service) = path {
+                let mut grpc = Mapping::new();
+                set_string(&mut grpc, "grpc-service-name", service);
+                map.insert(value_key("grpc-opts"), Value::Mapping(grpc));
+            }
+        }
+        "http" => {
+            let mut http = Mapping::new();
+            if let Some(path) = path {
+                http.insert(
+                    value_key("path"),
+                    Value::Sequence(vec![Value::String(path)]),
+                );
+            }
+            if let Some(host) = host {
+                let mut headers = Mapping::new();
+                headers.insert(
+                    value_key("Host"),
+                    Value::Sequence(vec![Value::String(host)]),
+                );
+                http.insert(value_key("headers"), Value::Mapping(headers));
+            }
+            if !http.is_empty() {
+                map.insert(value_key("http-opts"), Value::Mapping(http));
+            }
+        }
+        "tcp" => {
+            if json_text(&json, "type").as_deref() == Some("http") {
+                let mut http = Mapping::new();
+                if let Some(path) = path {
+                    http.insert(
+                        value_key("path"),
+                        Value::Sequence(vec![Value::String(path)]),
+                    );
+                }
+                if let Some(host) = host {
+                    let mut headers = Mapping::new();
+                    headers.insert(
+                        value_key("Host"),
+                        Value::Sequence(vec![Value::String(host)]),
+                    );
+                    http.insert(value_key("headers"), Value::Mapping(headers));
+                }
+                if !http.is_empty() {
+                    map.insert(value_key("http-opts"), Value::Mapping(http));
+                }
+            }
+        }
+        other => return Err(format!("第 {index} 个 VMess 节点传输方式暂不支持：{other}")),
+    }
+    Ok(Value::Mapping(map))
+}
+
 fn parse_proxy_uri(
     line: &str,
     index: usize,
     used_names: &mut HashSet<String>,
 ) -> Result<Value, String> {
+    let scheme_hint = line
+        .split("://")
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match scheme_hint.as_str() {
+        "ss" => return parse_shadowsocks(line, index, used_names),
+        "vmess" => return parse_vmess(line, index, used_names),
+        _ => {}
+    }
     let url = Url::parse(line).map_err(|_| format!("第 {index} 个订阅节点 URL 无效"))?;
     let name = proxy_name(&url, index, used_names)?;
     // The url crate normalizes schemes to lowercase during parsing.
@@ -395,6 +818,177 @@ fn parse_proxy_uri(
                 set_string(&mut map, "token", value);
             }
             set_alpn(&mut map, &url);
+            map
+        }
+        "trojan" => {
+            let mut map = proxy_base(&url, name, "trojan")?;
+            let password = decode_userinfo(url.username(), "Trojan", index)?;
+            if password.is_empty() {
+                return Err(format!("第 {index} 个 Trojan 节点缺少密码"));
+            }
+            set_string(&mut map, "password", password);
+            set_bool(&mut map, "udp", true);
+            if let Some(value) = query_value(&url, "sni").or_else(|| query_value(&url, "peer")) {
+                set_string(&mut map, "sni", value);
+            }
+            if skip_cert_verify(&url) {
+                set_bool(&mut map, "skip-cert-verify", true);
+            }
+            if let Some(value) = query_value(&url, "fp") {
+                set_string(&mut map, "client-fingerprint", value);
+            }
+            apply_transport(&mut map, &url);
+            set_alpn(&mut map, &url);
+            map
+        }
+        "anytls" => {
+            let mut map = proxy_base(&url, name, "anytls")?;
+            let password = decode_userinfo(url.username(), "AnyTLS", index)?;
+            if password.is_empty() {
+                return Err(format!("第 {index} 个 AnyTLS 节点缺少密码"));
+            }
+            set_string(&mut map, "password", password);
+            set_bool(&mut map, "udp", true);
+            if let Some(value) = query_value(&url, "sni").or_else(|| query_value(&url, "peer")) {
+                set_string(&mut map, "sni", value);
+            }
+            if skip_cert_verify(&url) {
+                set_bool(&mut map, "skip-cert-verify", true);
+            }
+            if let Some(value) = query_value(&url, "fp") {
+                set_string(&mut map, "client-fingerprint", value);
+            }
+            set_alpn(&mut map, &url);
+            map
+        }
+        "socks5" | "socks" => {
+            let mut map = proxy_base(&url, name, "socks5")?;
+            let username = decode_userinfo(url.username(), "SOCKS5", index)?;
+            if !username.is_empty() {
+                set_string(&mut map, "username", username);
+            }
+            if let Some(password) = url.password() {
+                set_string(
+                    &mut map,
+                    "password",
+                    decode_userinfo(password, "SOCKS5", index)?,
+                );
+            }
+            set_bool(&mut map, "udp", true);
+            map
+        }
+        "http" | "https" => {
+            let mut map = proxy_base(&url, name, "http")?;
+            let username = decode_userinfo(url.username(), "HTTP", index)?;
+            if !username.is_empty() {
+                set_string(&mut map, "username", username);
+            }
+            if let Some(password) = url.password() {
+                set_string(
+                    &mut map,
+                    "password",
+                    decode_userinfo(password, "HTTP", index)?,
+                );
+            }
+            if scheme == "https" {
+                set_bool(&mut map, "tls", true);
+            }
+            if let Some(value) = query_value(&url, "sni") {
+                set_string(&mut map, "sni", value);
+            }
+            if skip_cert_verify(&url) {
+                set_bool(&mut map, "skip-cert-verify", true);
+            }
+            map
+        }
+        "hysteria" => {
+            let mut map = proxy_base(&url, name, "hysteria")?;
+            if let Some(value) = query_value(&url, "auth") {
+                set_string(&mut map, "auth-str", value);
+            }
+            if let Some(value) = query_value(&url, "peer").or_else(|| query_value(&url, "sni")) {
+                set_string(&mut map, "sni", value);
+            }
+            if skip_cert_verify(&url) {
+                set_bool(&mut map, "skip-cert-verify", true);
+            }
+            if let Some(value) = query_value(&url, "upmbps") {
+                set_string(&mut map, "up", value);
+            }
+            if let Some(value) = query_value(&url, "downmbps") {
+                set_string(&mut map, "down", value);
+            }
+            if let Some(value) = query_value(&url, "obfs") {
+                set_string(&mut map, "obfs", value);
+            }
+            if let Some(value) = query_value(&url, "protocol") {
+                set_string(&mut map, "protocol", value);
+            }
+            set_alpn(&mut map, &url);
+            map
+        }
+        "wireguard" | "wg" => {
+            let mut map = proxy_base(&url, name, "wireguard")?;
+            let private_key = decode_userinfo(url.username(), "WireGuard", index)?;
+            if private_key.is_empty() {
+                return Err(format!("第 {index} 个 WireGuard 节点缺少私钥"));
+            }
+            set_string(&mut map, "private-key", private_key);
+            let public_key = query_value(&url, "publickey")
+                .or_else(|| query_value(&url, "public-key"))
+                .ok_or_else(|| format!("第 {index} 个 WireGuard 节点缺少公钥"))?;
+            set_string(&mut map, "public-key", public_key);
+            if let Some(value) =
+                query_value(&url, "presharedkey").or_else(|| query_value(&url, "pre-shared-key"))
+            {
+                set_string(&mut map, "pre-shared-key", value);
+            }
+            if let Some(address) = query_value(&url, "address") {
+                for item in address.split(',').map(str::trim) {
+                    let ip = item.split('/').next().unwrap_or_default();
+                    if ip.contains(':') {
+                        set_string(&mut map, "ipv6", ip);
+                    } else if !ip.is_empty() {
+                        set_string(&mut map, "ip", ip);
+                    }
+                }
+            }
+            if let Some(mtu) = query_value(&url, "mtu").and_then(|v| v.parse::<i64>().ok()) {
+                map.insert(value_key("mtu"), Value::Number(mtu.into()));
+            }
+            if let Some(reserved) = query_value(&url, "reserved") {
+                let values = reserved
+                    .split(',')
+                    .filter_map(|item| item.trim().parse::<i64>().ok())
+                    .map(|item| Value::Number(item.into()))
+                    .collect::<Vec<_>>();
+                if !values.is_empty() {
+                    map.insert(value_key("reserved"), Value::Sequence(values));
+                }
+            }
+            set_bool(&mut map, "udp", true);
+            map
+        }
+        "snell" => {
+            let mut map = proxy_base(&url, name, "snell")?;
+            let psk = decode_userinfo(url.username(), "Snell", index)?;
+            if psk.is_empty() {
+                return Err(format!("第 {index} 个 Snell 节点缺少 PSK"));
+            }
+            set_string(&mut map, "psk", psk);
+            if let Some(version) = query_value(&url, "version").and_then(|v| v.parse::<i64>().ok())
+            {
+                map.insert(value_key("version"), Value::Number(version.into()));
+            }
+            if let Some(mode) = query_value(&url, "obfs") {
+                let mut opts = Mapping::new();
+                set_string(&mut opts, "mode", mode);
+                if let Some(host) = query_value(&url, "obfs-host") {
+                    set_string(&mut opts, "host", host);
+                }
+                map.insert(value_key("obfs-opts"), Value::Mapping(opts));
+            }
+            set_bool(&mut map, "udp", true);
             map
         }
         _ => return Err(format!("订阅节点协议暂不支持：{scheme}")),
@@ -931,7 +1525,7 @@ mod tests {
     #[test]
     fn proxy_uri_errors_name_the_problem() {
         for (source, expected) in [
-            ("ss://abc@example.com:8388#SS", "协议暂不支持"),
+            ("unknown://abc@example.com:8388#X", "协议暂不支持"),
             ("vless://@example.com:443#NoUuid", "缺少 UUID"),
             ("hysteria2://@example.org:443#NoPassword", "缺少密码"),
             ("tuic://example.net:443#NoCreds", "缺少 UUID 或密码"),
@@ -989,6 +1583,142 @@ mod tests {
         let yaml = normalize_subscription_body(&encoded).unwrap();
         let value = serde_yaml::from_str::<Value>(&yaml).unwrap();
         assert_eq!(value["proxies"][0]["name"].as_str(), Some("~?>"));
+    }
+
+    #[test]
+    fn parses_shadowsocks_sip002_legacy_and_plugins() {
+        let sip002_userinfo = general_purpose::URL_SAFE_NO_PAD.encode("aes-256-gcm:p@ss:word");
+        let legacy =
+            general_purpose::STANDARD.encode("chacha20-ietf-poly1305:secret@example.org:8388");
+        let source = format!(
+            "ss://{sip002_userinfo}@example.com:8388#SIP002\n\
+             ss://{legacy}#Legacy\n\
+             ss://2022-blake3-aes-128-gcm:plainpass@example.net:8388/?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dcdn.example.net#Obfs\n\
+             ss://aes-128-gcm:pw@example.net:8388/?plugin=v2ray-plugin%3Bmode%3Dwebsocket%3Bhost%3Dcdn.example.net%3Bpath%3D%2Fws%3Btls#V2Ray\n"
+        );
+        let yaml = normalize_subscription_body(&source).unwrap();
+        let value = serde_yaml::from_str::<Value>(&yaml).unwrap();
+        let proxies = value["proxies"].as_sequence().unwrap();
+        assert_eq!(proxies.len(), 4);
+        assert_eq!(proxies[0]["type"].as_str(), Some("ss"));
+        assert_eq!(proxies[0]["cipher"].as_str(), Some("aes-256-gcm"));
+        assert_eq!(proxies[0]["password"].as_str(), Some("p@ss:word"));
+        assert_eq!(
+            proxies[1]["cipher"].as_str(),
+            Some("chacha20-ietf-poly1305")
+        );
+        assert_eq!(proxies[1]["server"].as_str(), Some("example.org"));
+        assert_eq!(proxies[1]["port"].as_u64(), Some(8388));
+        assert_eq!(proxies[2]["plugin"].as_str(), Some("obfs"));
+        assert_eq!(proxies[2]["plugin-opts"]["mode"].as_str(), Some("http"));
+        assert_eq!(
+            proxies[2]["plugin-opts"]["host"].as_str(),
+            Some("cdn.example.net")
+        );
+        assert_eq!(proxies[3]["plugin"].as_str(), Some("v2ray-plugin"));
+        assert_eq!(proxies[3]["plugin-opts"]["tls"].as_bool(), Some(true));
+        assert_eq!(proxies[3]["plugin-opts"]["path"].as_str(), Some("/ws"));
+
+        let error =
+            normalize_subscription_body("ss://aes-128-gcm:pw@example.net:8388/?plugin=kcptun#Bad")
+                .unwrap_err();
+        assert!(error.contains("插件暂不支持"), "unexpected: {error}");
+        let error = normalize_subscription_body("ss://not-base64!!!#Bad").unwrap_err();
+        assert!(error.contains("Shadowsocks"), "unexpected: {error}");
+    }
+
+    #[test]
+    fn parses_trojan_with_transport_options() {
+        let source = concat!(
+            "trojan://p%40ss@example.com:443?sni=cdn.example.com&allowInsecure=1&type=ws&host=cdn.example.com&path=%2Fws&alpn=h2,http%2F1.1#TrojanWS\n",
+            "trojan://pass@example.org:443?peer=example.org&type=grpc&serviceName=gun#TrojanGrpc\n",
+        );
+        let yaml = normalize_subscription_body(source).unwrap();
+        let value = serde_yaml::from_str::<Value>(&yaml).unwrap();
+        let proxies = value["proxies"].as_sequence().unwrap();
+        assert_eq!(proxies[0]["type"].as_str(), Some("trojan"));
+        assert_eq!(proxies[0]["password"].as_str(), Some("p@ss"));
+        assert_eq!(proxies[0]["sni"].as_str(), Some("cdn.example.com"));
+        assert_eq!(proxies[0]["skip-cert-verify"].as_bool(), Some(true));
+        assert_eq!(proxies[0]["network"].as_str(), Some("ws"));
+        assert_eq!(proxies[0]["ws-opts"]["path"].as_str(), Some("/ws"));
+        assert_eq!(proxies[0]["alpn"][1].as_str(), Some("http/1.1"));
+        assert_eq!(proxies[1]["sni"].as_str(), Some("example.org"));
+        assert_eq!(
+            proxies[1]["grpc-opts"]["grpc-service-name"].as_str(),
+            Some("gun")
+        );
+        assert!(normalize_subscription_body("trojan://@example.com:443#NoPass").is_err());
+    }
+
+    #[test]
+    fn parses_vmess_json_and_uri_forms() {
+        let json = r#"{"v":"2","ps":"VMess WS","add":"example.com","port":"443","id":"11111111-1111-1111-1111-111111111111","aid":"0","scy":"aes-128-gcm","net":"ws","type":"none","host":"cdn.example.com","path":"/ws","tls":"tls","sni":"sni.example.com","alpn":"h2"}"#;
+        let encoded = general_purpose::STANDARD.encode(json);
+        let h2 = general_purpose::STANDARD.encode(
+            r#"{"ps":"VMess H2","add":"example.org","port":8443,"id":"22222222-2222-2222-2222-222222222222","aid":0,"net":"h2","host":"a.example.org,b.example.org","path":"/h2","tls":"tls"}"#,
+        );
+        let source = format!(
+            "vmess://{encoded}\nvmess://{h2}\nvmess://33333333-3333-3333-3333-333333333333@example.net:443?security=aes-128-gcm&type=grpc&path=gun&tls=tls&sni=example.net#VMessURI\n"
+        );
+        let yaml = normalize_subscription_body(&source).unwrap();
+        let value = serde_yaml::from_str::<Value>(&yaml).unwrap();
+        let proxies = value["proxies"].as_sequence().unwrap();
+        assert_eq!(proxies.len(), 3);
+        assert_eq!(proxies[0]["name"].as_str(), Some("VMess WS"));
+        assert_eq!(proxies[0]["type"].as_str(), Some("vmess"));
+        assert_eq!(proxies[0]["cipher"].as_str(), Some("aes-128-gcm"));
+        assert_eq!(proxies[0]["tls"].as_bool(), Some(true));
+        assert_eq!(proxies[0]["servername"].as_str(), Some("sni.example.com"));
+        assert_eq!(
+            proxies[0]["ws-opts"]["headers"]["Host"].as_str(),
+            Some("cdn.example.com")
+        );
+        assert_eq!(proxies[1]["network"].as_str(), Some("h2"));
+        assert_eq!(
+            proxies[1]["h2-opts"]["host"][1].as_str(),
+            Some("b.example.org")
+        );
+        assert_eq!(proxies[2]["network"].as_str(), Some("grpc"));
+        assert_eq!(
+            proxies[2]["grpc-opts"]["grpc-service-name"].as_str(),
+            Some("gun")
+        );
+        assert!(normalize_subscription_body("vmess://not-json-base64!!!").is_err());
+    }
+
+    #[test]
+    fn parses_anytls_socks_http_hysteria_wireguard_snell() {
+        let source = concat!(
+            "anytls://pass@example.com:443?sni=example.com&insecure=1#AnyTLS\n",
+            "socks5://user:pass@example.org:1080#Socks\n",
+            "https://user:pass@example.net:8443?sni=example.net#HttpsProxy\n",
+            "hysteria://example.com:443?auth=secret&peer=example.com&insecure=1&upmbps=50&downmbps=100&alpn=h3#Hy1\n",
+            "wireguard://privatekey%3D@example.org:51820?publickey=publickey%3D&presharedkey=psk%3D&address=10.0.0.2%2F32%2Cfd00%3A%3A2%2F128&mtu=1280&reserved=1%2C2%2C3#WG\n",
+            "snell://psk-value@example.net:443?version=4&obfs=http&obfs-host=cdn.example.net#Snell\n",
+        );
+        let yaml = normalize_subscription_body(source).unwrap();
+        let value = serde_yaml::from_str::<Value>(&yaml).unwrap();
+        let proxies = value["proxies"].as_sequence().unwrap();
+        let types: Vec<_> = proxies
+            .iter()
+            .map(|proxy| proxy["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            types,
+            ["anytls", "socks5", "http", "hysteria", "wireguard", "snell"]
+        );
+        assert_eq!(proxies[2]["tls"].as_bool(), Some(true));
+        assert_eq!(proxies[3]["auth-str"].as_str(), Some("secret"));
+        assert_eq!(proxies[3]["up"].as_str(), Some("50"));
+        assert_eq!(proxies[4]["private-key"].as_str(), Some("privatekey="));
+        assert_eq!(proxies[4]["ip"].as_str(), Some("10.0.0.2"));
+        assert_eq!(proxies[4]["ipv6"].as_str(), Some("fd00::2"));
+        assert_eq!(proxies[4]["reserved"][2].as_i64(), Some(3));
+        assert_eq!(proxies[5]["version"].as_i64(), Some(4));
+        assert!(
+            normalize_subscription_body("wireguard://private@example.org:51820#NoPublic").is_err()
+        );
     }
 
     #[test]

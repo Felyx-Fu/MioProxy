@@ -5,6 +5,14 @@ release live in [`docs/releases/`](docs/releases/).
 
 ## Unreleased
 
+- Subscription URI import now also supports Shadowsocks (SIP002 and legacy
+  base64, obfs/v2ray-plugin), Trojan, VMess (base64 JSON and URI form),
+  AnyTLS, SOCKS5, HTTP(S), Hysteria v1, WireGuard, and Snell links, in
+  addition to VLESS, Hysteria2, and TUIC.
+- Performance: live-data re-renders are scoped to leaf regions, log updates
+  are batched, polling pauses while the window is hidden, and long
+  log/connection lists load incrementally.
+
 ## v1.0.4 — Configurable Latency Testing & Maintenance (2026-12-25)
 
 - Latency testing: configurable test URL and timeout in Settings
