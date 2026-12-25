@@ -78,6 +78,33 @@ impl StoredTotals {
     }
 }
 
+/// Converts a controller rate to bytes/sec. Negative and NaN rates count as
+/// zero; an infinite rate saturates instead of wrapping.
+fn rate_to_u64(rate: f64) -> u64 {
+    if rate.is_nan() || rate <= 0.0 {
+        0
+    } else {
+        rate as u64
+    }
+}
+
+fn sample_bytes(rate: f64, elapsed_seconds: f64) -> u64 {
+    if rate.is_nan() || rate <= 0.0 || elapsed_seconds.is_nan() || elapsed_seconds <= 0.0 {
+        0
+    } else {
+        (rate * elapsed_seconds) as u64
+    }
+}
+
+fn prune_history(history: &mut VecDeque<TrafficPoint>, timestamp: u64) {
+    while history
+        .front()
+        .is_some_and(|point| timestamp.saturating_sub(point.timestamp) > 60_000)
+    {
+        history.pop_front();
+    }
+}
+
 fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -219,22 +246,17 @@ async fn run(app: AppHandle) {
                     } else {
                         totals.add_sample(
                             today_key(),
-                            (incoming.up.max(0.0) * elapsed) as u64,
-                            (incoming.down.max(0.0) * elapsed) as u64,
+                            sample_bytes(incoming.up, elapsed),
+                            sample_bytes(incoming.down, elapsed),
                         );
                     }
                     let timestamp = now_millis();
                     history.push_back(TrafficPoint {
                         timestamp,
-                        up: incoming.up.max(0.0) as u64,
-                        down: incoming.down.max(0.0) as u64,
+                        up: rate_to_u64(incoming.up),
+                        down: rate_to_u64(incoming.down),
                     });
-                    while history
-                        .front()
-                        .is_some_and(|point| timestamp.saturating_sub(point.timestamp) > 60_000)
-                    {
-                        history.pop_front();
-                    }
+                    prune_history(&mut history, timestamp);
                     if last_save.elapsed() >= Duration::from_secs(10) {
                         if let Err(error) = save_totals(&app, &totals) {
                             eprintln!("保存每日流量统计失败：{error}");
@@ -243,8 +265,8 @@ async fn run(app: AppHandle) {
                     }
                     let snapshot = TrafficSnapshot {
                         timestamp,
-                        up: incoming.up.max(0.0) as u64,
-                        down: incoming.down.max(0.0) as u64,
+                        up: rate_to_u64(incoming.up),
+                        down: rate_to_u64(incoming.down),
                         today_up: totals.up,
                         today_down: totals.down,
                         history: history.iter().cloned().collect(),
@@ -262,8 +284,12 @@ async fn run(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{date_key, IncomingTraffic, StoredTotals};
+    use super::{
+        date_key, prune_history, rate_to_u64, sample_bytes, IncomingTraffic, StoredTotals,
+        TrafficPoint,
+    };
     use chrono::NaiveDate;
+    use std::collections::VecDeque;
 
     #[test]
     fn accepts_mihomo_traffic_rates() {
@@ -297,5 +323,64 @@ mod tests {
         let date = NaiveDate::from_ymd_opt(2026, 8, 8).expect("valid calendar date");
 
         assert_eq!(date_key(date), 20_260_808);
+        let leap_day = NaiveDate::from_ymd_opt(2028, 2, 29).expect("valid leap day");
+        assert_eq!(date_key(leap_day), 20_280_229);
+        let new_year = NaiveDate::from_ymd_opt(2027, 1, 1).expect("valid calendar date");
+        assert!(date_key(new_year) > date_key(date));
+    }
+
+    #[test]
+    fn missing_traffic_fields_default_to_zero() {
+        let payload: IncomingTraffic = serde_json::from_str("{}").expect("empty traffic payload");
+        assert_eq!(payload.up, 0.0);
+        assert_eq!(payload.down, 0.0);
+        assert_eq!(payload.up_total, None);
+        assert_eq!(payload.down_total, None);
+    }
+
+    #[test]
+    fn rates_clamp_negative_nan_and_infinite_values() {
+        assert_eq!(rate_to_u64(1_500.9), 1_500);
+        assert_eq!(rate_to_u64(0.0), 0);
+        assert_eq!(rate_to_u64(-10.0), 0);
+        assert_eq!(rate_to_u64(f64::NAN), 0);
+        assert_eq!(rate_to_u64(f64::INFINITY), u64::MAX);
+
+        assert_eq!(sample_bytes(1_000.0, 2.5), 2_500);
+        assert_eq!(sample_bytes(-1_000.0, 2.5), 0);
+        assert_eq!(sample_bytes(f64::NAN, 2.5), 0);
+        assert_eq!(sample_bytes(1_000.0, 0.0), 0);
+        assert_eq!(sample_bytes(1_000.0, f64::NAN), 0);
+    }
+
+    #[test]
+    fn daily_totals_saturate_instead_of_wrapping() {
+        let mut totals = StoredTotals {
+            day: 10,
+            up: u64::MAX - 1,
+            down: u64::MAX,
+        };
+        totals.add_sample(10, 100, 100);
+        assert_eq!((totals.up, totals.down), (u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn history_keeps_only_the_last_sixty_seconds() {
+        let point = |timestamp| TrafficPoint {
+            timestamp,
+            up: 0,
+            down: 0,
+        };
+        let mut history: VecDeque<_> = [0, 30_000, 60_000, 60_001, 90_000]
+            .into_iter()
+            .map(point)
+            .collect();
+        prune_history(&mut history, 90_000);
+        let kept: Vec<_> = history.iter().map(|point| point.timestamp).collect();
+        assert_eq!(kept, [30_000, 60_000, 60_001, 90_000]);
+
+        // A clock step backwards must not evict anything.
+        prune_history(&mut history, 1_000);
+        assert_eq!(history.len(), 4);
     }
 }

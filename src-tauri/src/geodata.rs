@@ -112,9 +112,26 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 fn is_nonempty_geodata(bytes: &[u8]) -> bool {
-    bytes.len() >= MIN_VALID_BYTES
-        && !bytes.starts_with(b"<!DOCTYPE")
-        && !bytes.starts_with(b"<html")
+    if bytes.len() < MIN_VALID_BYTES {
+        return false;
+    }
+    // A failed download often returns an HTML error page; its doctype/html
+    // marker may be upper-case or preceded by a BOM/whitespace.
+    let mut head = bytes;
+    if let Some(stripped) = head.strip_prefix(b"\xEF\xBB\xBF") {
+        head = stripped;
+    }
+    while let Some((first, rest)) = head.split_first() {
+        if first.is_ascii_whitespace() {
+            head = rest;
+        } else {
+            break;
+        }
+    }
+    let starts_with_ignore_case = |marker: &[u8]| {
+        head.len() >= marker.len() && head[..marker.len()].eq_ignore_ascii_case(marker)
+    };
+    !starts_with_ignore_case(b"<!DOCTYPE") && !starts_with_ignore_case(b"<html")
 }
 
 fn expected_bundled_digest(file: &str) -> &'static str {
@@ -270,7 +287,12 @@ fn uuid_suffix() -> String {
     if getrandom::fill(&mut bytes).is_err() {
         return "fallback".to_string();
     }
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    let mut suffix = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(suffix, "{byte:02x}");
+    }
+    suffix
 }
 
 pub(crate) async fn ensure_for_candidate(
@@ -359,9 +381,10 @@ mod tests {
     use crate::config::mihomo_path_for_external_process;
 
     use super::{
-        configured_url, is_geodata_error, required_from_candidate, uuid_suffix,
-        validate_downloaded_geodata, validation_category, RequiredGeodata, BUNDLED_GEOSITE_SHA256,
-        DEFAULT_GEOSITE_URL, GEOIP_FILE, GEOSITE_FILE,
+        bundled_search_dirs, configured_url, digest, expected_bundled_digest, is_geodata_error,
+        is_nonempty_geodata, required_from_candidate, uuid_suffix, validate_downloaded_geodata,
+        validation_category, RequiredGeodata, BUNDLED_GEOIP_SHA256, BUNDLED_GEOSITE_SHA256,
+        DEFAULT_GEOSITE_URL, GEOIP_FILE, GEOSITE_FILE, MIN_VALID_BYTES,
     };
 
     #[test]
@@ -410,6 +433,108 @@ mod tests {
         )
         .is_err());
         assert!(validate_downloaded_geodata(GEOSITE_FILE, &mismatched, None).is_ok());
+    }
+
+    #[test]
+    fn rule_detection_ignores_case_spacing_and_non_rule_positions() {
+        let required = required_from_candidate(
+            "rules:\n  - ' geosite ,cn,DIRECT'\n  - DOMAIN,GEOIP.example,DIRECT\n  - 42\n",
+        )
+        .unwrap();
+        assert_eq!(
+            required,
+            RequiredGeodata {
+                geosite: true,
+                geoip: false
+            }
+        );
+        assert_eq!(
+            required_from_candidate("rules: GEOSITE,cn,DIRECT\n").unwrap(),
+            RequiredGeodata::default()
+        );
+        assert_eq!(
+            required_from_candidate("mode: rule\n").unwrap(),
+            RequiredGeodata::default()
+        );
+        assert!(required_from_candidate("rules: [unclosed\n").is_err());
+    }
+
+    #[test]
+    fn configured_url_rejects_non_http_and_hostless_values() {
+        for yaml in [
+            "geox-url:\n  geosite: ftp://example.test/geosite.dat\n",
+            "geox-url:\n  geosite: //example.test/geosite.dat\n",
+            "geox-url:\n  geosite: not a url\n",
+        ] {
+            let value = serde_yaml::from_str::<serde_yaml::Value>(yaml).unwrap();
+            assert!(
+                configured_url(&value, "geosite", DEFAULT_GEOSITE_URL).is_err(),
+                "yaml: {yaml}"
+            );
+        }
+        // A non-string value is ignored and the pinned default applies.
+        let value =
+            serde_yaml::from_str::<serde_yaml::Value>("geox-url:\n  geosite: 42\n").unwrap();
+        let (url, explicitly_configured) =
+            configured_url(&value, "geosite", DEFAULT_GEOSITE_URL).unwrap();
+        assert_eq!(url, DEFAULT_GEOSITE_URL);
+        assert!(!explicitly_configured);
+    }
+
+    #[test]
+    fn html_error_pages_are_not_valid_geodata() {
+        let mut page = b"<!DOCTYPE html><html>not found</html>".to_vec();
+        page.resize(MIN_VALID_BYTES, b' ');
+        assert!(!is_nonempty_geodata(&page));
+
+        let mut upper = b"\xEF\xBB\xBF \n<HTML lang=\"en\">error".to_vec();
+        upper.resize(MIN_VALID_BYTES, b' ');
+        assert!(!is_nonempty_geodata(&upper));
+
+        assert!(!is_nonempty_geodata(&vec![b'G'; MIN_VALID_BYTES - 1]));
+        assert!(is_nonempty_geodata(&vec![b'G'; MIN_VALID_BYTES]));
+    }
+
+    #[test]
+    fn digest_and_bundled_digest_lookup_are_stable() {
+        assert_eq!(
+            digest(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            expected_bundled_digest(GEOSITE_FILE),
+            BUNDLED_GEOSITE_SHA256
+        );
+        assert_eq!(expected_bundled_digest(GEOIP_FILE), BUNDLED_GEOIP_SHA256);
+        assert_eq!(expected_bundled_digest("other.dat"), "");
+    }
+
+    #[test]
+    fn validation_categories_cover_corrupt_missing_and_syntax_errors() {
+        assert_eq!(
+            validation_category("invalid GeoSite.dat file"),
+            "损坏的 geodata"
+        );
+        assert_eq!(validation_category("GeoIP.dat not found"), "缺少 geodata");
+        assert_eq!(
+            validation_category("yaml: line 3: mapping values are not allowed"),
+            "订阅语法或 Mihomo 配置"
+        );
+        assert!(!is_geodata_error("connection refused"));
+    }
+
+    #[test]
+    fn bundled_search_dirs_and_uuid_suffix_shape() {
+        let core = std::path::Path::new("MioProxy").join("mihomo.exe");
+        let dirs = bundled_search_dirs(&core);
+        assert_eq!(dirs.len(), 2);
+        assert!(dirs[0].ends_with("MioProxy"));
+        assert!(dirs[1].ends_with(std::path::Path::new("resources").join("binaries")));
+        assert!(bundled_search_dirs(std::path::Path::new("/")).is_empty());
+
+        let suffix = uuid_suffix();
+        assert_eq!(suffix.len(), 24);
+        assert!(suffix.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[cfg(windows)]

@@ -46,6 +46,10 @@ pub(crate) fn record_event(app: &AppHandle, level: &str, category: &str, message
     let Ok(mut entries) = state.entries.lock() else {
         return;
     };
+    push_event(&mut entries, entry);
+}
+
+fn push_event(entries: &mut VecDeque<DiagnosticEvent>, entry: DiagnosticEvent) {
     entries.push_back(entry);
     while entries.len() > MAX_EVENTS {
         entries.pop_front();
@@ -121,16 +125,27 @@ fn outbound_compatibility_summary() -> OutboundCompatibilitySummary {
     }
 }
 
+/// Matches MAC-address field spellings (`MacAddress`, `mac_address`, `MAC`)
+/// without dropping unrelated keys that merely contain "mac", such as
+/// `MachineName`.
+fn is_hardware_identifier_key(key: &str) -> bool {
+    let normalized: String = key
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .map(|character| character.to_ascii_lowercase())
+        .collect();
+    normalized == "mac"
+        || normalized.starts_with("macaddress")
+        || normalized.contains("physicaladdress")
+}
+
 fn sanitize_network_value(value: Value) -> Value {
     match value {
         Value::Array(values) => {
             Value::Array(values.into_iter().map(sanitize_network_value).collect())
         }
         Value::Object(mut object) => {
-            object.retain(|key, _| {
-                let key = key.to_ascii_lowercase();
-                !key.contains("mac") && !key.contains("physicaladdress")
-            });
+            object.retain(|key, _| !is_hardware_identifier_key(key));
             Value::Object(
                 object
                     .into_iter()
@@ -256,9 +271,13 @@ pub(crate) async fn diagnostic_bundle_generate(app: AppHandle) -> Result<String,
 
 #[cfg(test)]
 mod tests {
-    use super::{network_summary, sanitize_network_value};
+    use super::{
+        network_summary, push_event, sanitize_network_value, version_string, DiagnosticEvent,
+        MAX_EVENTS,
+    };
     use crate::tun::NetworkSnapshot;
     use serde_json::json;
+    use std::collections::VecDeque;
 
     #[test]
     fn diagnostic_network_summary_removes_hardware_identifiers() {
@@ -287,5 +306,50 @@ mod tests {
         }));
         assert!(value["outer"][0].get("macAddress").is_none());
         assert_eq!(value["outer"][0]["value"], "kept");
+    }
+
+    #[test]
+    fn network_sanitizer_keeps_keys_that_only_contain_mac() {
+        let value = sanitize_network_value(json!({
+            "MachineName": "DESKTOP-1",
+            "mac_address": "00-11-22-33-44-55",
+            "MAC": "00-11-22-33-44-55",
+            "nested": {"physical-address": "00-11-22-33-44-55", "Name": "Wi-Fi"}
+        }));
+        assert_eq!(value["MachineName"], "DESKTOP-1");
+        assert!(value.get("mac_address").is_none());
+        assert!(value.get("MAC").is_none());
+        assert!(value["nested"].get("physical-address").is_none());
+        assert_eq!(value["nested"]["Name"], "Wi-Fi");
+    }
+
+    #[test]
+    fn version_string_extracts_only_string_versions() {
+        assert_eq!(
+            version_string(json!({"version": "v1.19.0"})),
+            Some("v1.19.0".to_string())
+        );
+        assert_eq!(version_string(json!({"version": 3})), None);
+        assert_eq!(version_string(json!({})), None);
+        assert_eq!(version_string(json!("v1.19.0")), None);
+    }
+
+    #[test]
+    fn diagnostic_event_buffer_evicts_oldest_beyond_the_cap() {
+        let mut entries = VecDeque::new();
+        for timestamp in 0..(MAX_EVENTS as u64 + 5) {
+            push_event(
+                &mut entries,
+                DiagnosticEvent {
+                    timestamp,
+                    level: "INFO".to_string(),
+                    category: "test".to_string(),
+                    message: String::new(),
+                },
+            );
+        }
+        assert_eq!(entries.len(), MAX_EVENTS);
+        assert_eq!(entries.front().unwrap().timestamp, 5);
+        assert_eq!(entries.back().unwrap().timestamp, MAX_EVENTS as u64 + 4);
     }
 }

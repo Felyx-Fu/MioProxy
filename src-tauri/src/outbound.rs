@@ -48,13 +48,20 @@ struct Adapter {
     tunnel_type: bool,
 }
 
+fn description_mentions_tunnel(description: &str) -> bool {
+    description
+        .as_bytes()
+        .windows("tunnel".len())
+        .any(|window| window.eq_ignore_ascii_case(b"tunnel"))
+}
+
 fn decide(adapters: &[Adapter]) -> OutboundCompatibility {
     let foreign_tun_detected = adapters.iter().any(|adapter| {
         adapter.up
             && (adapter.tunnel_type
                 || (!adapter.physical_type
                     && !adapter.physical_address
-                    && adapter.description.to_ascii_lowercase().contains("tunnel")))
+                    && description_mentions_tunnel(&adapter.description)))
     });
     if !foreign_tun_detected {
         return OutboundCompatibility::default();
@@ -275,5 +282,60 @@ mod tests {
         wifi.default_route_metric = Some(10);
         let result = decide(&[adapter("Mimo", false, false, true), ethernet, wifi]);
         assert_eq!(result.selected.unwrap().alias, "Wi-Fi");
+    }
+
+    #[test]
+    fn down_tunnel_adapter_does_not_trigger_binding() {
+        let mut tunnel = adapter("Mimo", false, false, true);
+        tunnel.up = false;
+        let result = decide(&[tunnel, adapter("Ethernet", true, true, false)]);
+        assert!(!result.foreign_tun_detected);
+        assert_eq!(result.selected, None);
+        assert_eq!(result.reason, None);
+    }
+
+    #[test]
+    fn tunnel_description_without_tunnel_type_still_counts_as_foreign() {
+        let mut tunnel = adapter("Wintun", false, false, false);
+        tunnel.description = "WireGuard TUNNEL".to_string();
+        let result = decide(&[tunnel, adapter("Ethernet", true, true, false)]);
+        assert!(result.foreign_tun_detected);
+        assert_eq!(result.selected.unwrap().alias, "Ethernet");
+    }
+
+    #[test]
+    fn foreign_tunnel_without_physical_gateway_selects_nothing() {
+        let result = decide(&[
+            adapter("Mimo", false, false, true),
+            adapter("Ethernet", true, false, false),
+        ]);
+        assert!(result.foreign_tun_detected);
+        assert_eq!(result.selected, None);
+        assert_eq!(
+            result.reason.as_deref(),
+            Some("unable to determine a physical upstream adapter")
+        );
+    }
+
+    #[test]
+    fn equal_or_missing_metrics_stay_ambiguous() {
+        // Both candidates share the best metric (the helper defaults to 10).
+        let tied = decide(&[
+            adapter("Mimo", false, false, true),
+            adapter("Ethernet", true, true, false),
+            adapter("Wi-Fi", true, true, false),
+        ]);
+        assert_eq!(tied.selected, None);
+
+        let mut ethernet = adapter("Ethernet", true, true, false);
+        ethernet.default_route_metric = None;
+        let mut wifi = adapter("Wi-Fi", true, true, false);
+        wifi.default_route_metric = None;
+        let unmeasured = decide(&[adapter("Mimo", false, false, true), ethernet, wifi]);
+        assert_eq!(unmeasured.selected, None);
+        assert_eq!(
+            unmeasured.reason.as_deref(),
+            Some("multiple physical upstream adapters are active")
+        );
     }
 }

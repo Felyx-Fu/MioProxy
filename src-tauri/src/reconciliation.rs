@@ -384,6 +384,146 @@ mod tests {
     }
 
     #[test]
+    fn disabling_waits_with_disabling_projection_then_completes() {
+        let mut reconciler = TunReconciler::new(false, GENERATION);
+        assert_eq!(
+            reconciler.observe(
+                GENERATION,
+                ServiceConnectivity::Ready,
+                TunActualState::Enabled,
+                false,
+            ),
+            ReconcileDecision::IssueMutation
+        );
+        assert_eq!(
+            reconciler.record_mutation(GENERATION, MutationOutcome::Applied),
+            ReconcileDecision::Wait(TunProjectionState::Disabling)
+        );
+        assert_eq!(
+            reconciler.observe(
+                GENERATION,
+                ServiceConnectivity::Ready,
+                TunActualState::Transitioning,
+                false,
+            ),
+            ReconcileDecision::Wait(TunProjectionState::Disabling)
+        );
+        assert_eq!(
+            reconciler.observe(
+                GENERATION,
+                ServiceConnectivity::Ready,
+                TunActualState::Disabled,
+                false,
+            ),
+            ReconcileDecision::Complete
+        );
+    }
+
+    #[test]
+    fn applied_mutation_retries_only_after_three_unconfirmed_observations() {
+        let mut reconciler = TunReconciler::new(true, GENERATION);
+        assert_eq!(
+            reconciler.observe(
+                GENERATION,
+                ServiceConnectivity::Ready,
+                TunActualState::Disabled,
+                false,
+            ),
+            ReconcileDecision::IssueMutation
+        );
+        reconciler.record_mutation(GENERATION, MutationOutcome::Applied);
+        for _ in 0..3 {
+            assert_eq!(
+                reconciler.observe(
+                    GENERATION,
+                    ServiceConnectivity::Ready,
+                    TunActualState::Disabled,
+                    false,
+                ),
+                ReconcileDecision::Wait(TunProjectionState::Enabling)
+            );
+        }
+        assert_eq!(
+            reconciler.observe(
+                GENERATION,
+                ServiceConnectivity::Ready,
+                TunActualState::Disabled,
+                false,
+            ),
+            ReconcileDecision::IssueMutation
+        );
+    }
+
+    #[test]
+    fn not_sent_and_deterministic_failure_outcomes_are_distinct() {
+        let mut reconciler = TunReconciler::new(true, GENERATION);
+        reconciler.observe(
+            GENERATION,
+            ServiceConnectivity::Ready,
+            TunActualState::Disabled,
+            false,
+        );
+        assert_eq!(
+            reconciler.record_mutation(GENERATION, MutationOutcome::NotSent),
+            ReconcileDecision::Wait(TunProjectionState::WaitingForService)
+        );
+        // Nothing was sent, so the next ready observation may issue at once.
+        assert_eq!(
+            reconciler.observe(
+                GENERATION,
+                ServiceConnectivity::Ready,
+                TunActualState::Disabled,
+                false,
+            ),
+            ReconcileDecision::IssueMutation
+        );
+        assert_eq!(
+            reconciler.record_mutation(GENERATION, MutationOutcome::DeterministicFailure),
+            ReconcileDecision::Fail(ServiceConnectivity::CommandFailure)
+        );
+    }
+
+    #[test]
+    fn stale_mutation_and_external_actual_state_are_rejected() {
+        let mut reconciler = TunReconciler::new(true, GENERATION);
+        assert_eq!(
+            reconciler.record_mutation(GENERATION + 1, MutationOutcome::Applied),
+            ReconcileDecision::Stale
+        );
+        assert_eq!(
+            reconciler.observe(
+                GENERATION,
+                ServiceConnectivity::Ready,
+                TunActualState::External,
+                false,
+            ),
+            ReconcileDecision::AbortExternal
+        );
+        assert_eq!(
+            reconciler.observe(
+                GENERATION,
+                ServiceConnectivity::CommandFailure,
+                TunActualState::Disabled,
+                false,
+            ),
+            ReconcileDecision::Fail(ServiceConnectivity::CommandFailure)
+        );
+    }
+
+    #[test]
+    fn projection_and_connectivity_serialize_as_camel_case() {
+        assert_eq!(
+            serde_json::to_string(&TunProjectionState::WaitingForService).unwrap(),
+            r#""waitingForService""#
+        );
+        assert_eq!(
+            serde_json::to_string(&ServiceConnectivity::AuthenticationFailure).unwrap(),
+            r#""authenticationFailure""#
+        );
+        assert_eq!(TunProjectionState::default(), TunProjectionState::Off);
+    }
+
+    #[test]
     fn protocol_and_auth_failures_remain_fail_closed() {
         let mut reconciler = TunReconciler::new(true, GENERATION);
         assert_eq!(

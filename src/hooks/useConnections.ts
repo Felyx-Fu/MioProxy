@@ -31,9 +31,16 @@ export function useConnections(enabled: boolean) {
       return;
     }
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 2000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 2000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       active.current = false;
       // Retired requests must not publish data or unlock a newer request.
       generation.current += 1;

@@ -63,17 +63,19 @@ fn record_entry(app: &AppHandle, entry: &LogEntry) {
 pub(crate) fn redact_text(input: &str) -> String {
     let mut redacted = input.to_string();
     redact_authorization(&mut redacted);
+    // Bare key names: `redact_key_value` accepts `key=value`, `key: value`
+    // and quoted-key/value spellings, which all show up in Mihomo log lines.
     for key in [
-        "token=",
-        "secret=",
-        "password=",
-        "passwd=",
-        "api-key=",
-        "private-key=",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "api-key",
+        "private-key",
     ] {
         redact_key_value(&mut redacted, key);
     }
-    redact_bearer(&mut redacted);
+    redact_all_bearers(&mut redacted);
     redacted
 }
 
@@ -108,9 +110,11 @@ pub(crate) fn redact_controller_response(input: &str) -> String {
 }
 
 fn redact_structured_value(value: &mut String, key: &str) {
+    // ASCII lowercasing preserves byte length, so `lower` stays index-aligned
+    // with `value` as long as every replacement is mirrored into both.
+    let mut lower = value.to_ascii_lowercase();
     let mut offset = 0;
     while offset < value.len() {
-        let lower = value.to_ascii_lowercase();
         let Some(relative) = lower[offset..].find(key) else {
             break;
         };
@@ -169,6 +173,7 @@ fn redact_structured_value(value: &mut String, key: &str) {
             continue;
         }
         value.replace_range(start..end, REDACTED_VALUE);
+        lower.replace_range(start..end, REDACTED_VALUE);
         end = start + REDACTED_VALUE.len();
         offset = end;
     }
@@ -182,9 +187,9 @@ fn is_unquoted_value_terminator(byte: u8, delimiter: u8) -> bool {
 }
 
 fn redact_all_bearers(value: &mut String) {
+    let mut lower = value.to_ascii_lowercase();
     let mut offset = 0;
     while offset < value.len() {
-        let lower = value.to_ascii_lowercase();
         let Some(relative) = lower[offset..].find("bearer ") else {
             break;
         };
@@ -202,6 +207,7 @@ fn redact_all_bearers(value: &mut String) {
             continue;
         }
         value.replace_range(start..end, REDACTED_VALUE);
+        lower.replace_range(start..end, REDACTED_VALUE);
         offset = start + REDACTED_VALUE.len();
     }
 }
@@ -290,21 +296,59 @@ fn truncate_controller_response(value: String) -> String {
 }
 
 fn redact_key_value(value: &mut String, key: &str) {
+    let mut lower = value.to_ascii_lowercase();
     let mut offset = 0;
-    loop {
-        let lower = value.to_ascii_lowercase();
-        let Some(relative) = lower[offset..].find(key) else {
-            break;
+    while let Some(relative) = lower.get(offset..).and_then(|rest| rest.find(key)) {
+        let key_end = offset + relative + key.len();
+        let bytes = value.as_bytes();
+        let mut cursor = key_end;
+        // `"token": ...` puts a closing quote between the name and delimiter.
+        if cursor < bytes.len() && matches!(bytes[cursor], b'\'' | b'"') {
+            cursor += 1;
+        }
+        while cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t') {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || !matches!(bytes[cursor], b'=' | b':') {
+            // e.g. the `token` in `tokens: 5` is not a secret assignment.
+            offset = key_end;
+            continue;
+        }
+        let delimiter = bytes[cursor];
+        let mut start = cursor + 1;
+        // `password: hunter2` separates key and value with spaces; the `=`
+        // form does not, so only skip them after a colon.
+        if delimiter == b':' {
+            while start < value.len() && matches!(value.as_bytes()[start], b' ' | b'\t') {
+                start += 1;
+            }
+        }
+        // `"token": "abc"` / `password: 'abc'`: redact inside the quotes.
+        let quote = match value.as_bytes().get(start) {
+            Some(byte @ (b'"' | b'\'')) => Some(*byte as char),
+            _ => None,
         };
-        let start = offset + relative + key.len();
+        if quote.is_some() {
+            start += 1;
+        }
         let end = value[start..]
-            .find(|character: char| {
-                character.is_whitespace() || matches!(character, '&' | ';' | ',' | '"' | '\'')
+            .find(|character: char| match quote {
+                Some(quote) => character == quote,
+                None => {
+                    character.is_whitespace()
+                        || matches!(character, '&' | ';' | ',' | '"' | '\'' | ')' | ']' | '}')
+                }
             })
             .map(|relative| start + relative)
             .unwrap_or(value.len());
-        value.replace_range(start..end, "***");
-        offset = start + 3;
+        if end == start {
+            // Nothing to hide; leave the text (and the search) moving on.
+            offset = start;
+        } else {
+            value.replace_range(start..end, REDACTED_VALUE);
+            lower.replace_range(start..end, REDACTED_VALUE);
+            offset = start + REDACTED_VALUE.len();
+        }
         if offset >= value.len() {
             break;
         }
@@ -313,36 +357,25 @@ fn redact_key_value(value: &mut String, key: &str) {
 
 fn redact_authorization(value: &mut String) {
     let key = "authorization=";
+    let mut lower = value.to_ascii_lowercase();
     let mut offset = 0;
-    loop {
-        let lower = value.to_ascii_lowercase();
-        let Some(relative) = lower[offset..].find(key) else {
-            break;
-        };
+    while let Some(relative) = lower.get(offset..).and_then(|rest| rest.find(key)) {
         let start = offset + relative + key.len();
         let end = value[start..]
             .find(['&', ';', ',', '"', '\''])
             .map(|relative| start + relative)
             .unwrap_or(value.len());
-        value.replace_range(start..end, "***");
-        offset = start + 3;
+        if end == start {
+            offset = start;
+        } else {
+            value.replace_range(start..end, REDACTED_VALUE);
+            lower.replace_range(start..end, REDACTED_VALUE);
+            offset = start + REDACTED_VALUE.len();
+        }
         if offset >= value.len() {
             break;
         }
     }
-}
-
-fn redact_bearer(value: &mut String) {
-    let lower = value.to_ascii_lowercase();
-    let Some(relative) = lower.find("bearer ") else {
-        return;
-    };
-    let start = relative + "bearer ".len();
-    let end = value[start..]
-        .find(char::is_whitespace)
-        .map(|relative| start + relative)
-        .unwrap_or(value.len());
-    value.replace_range(start..end, "***");
 }
 
 #[derive(Debug, Deserialize)]
@@ -354,9 +387,9 @@ struct IncomingLog {
 }
 
 fn normalize_level(level: &str) -> String {
-    match level.to_ascii_lowercase().as_str() {
-        "warning" => "WARN",
-        "error" => "ERROR",
+    match level.trim().to_ascii_lowercase().as_str() {
+        "warning" | "warn" => "WARN",
+        "error" | "fatal" | "panic" => "ERROR",
         "debug" => "DEBUG",
         _ => "INFO",
     }
@@ -452,6 +485,48 @@ mod tests {
         assert_eq!(normalize_level("error"), "ERROR");
         assert_eq!(normalize_level("debug"), "DEBUG");
         assert_eq!(normalize_level("info"), "INFO");
+    }
+
+    #[test]
+    fn normalizes_level_aliases_case_and_whitespace() {
+        assert_eq!(normalize_level("warn"), "WARN");
+        assert_eq!(normalize_level(" Warning "), "WARN");
+        assert_eq!(normalize_level("FATAL"), "ERROR");
+        assert_eq!(normalize_level("panic"), "ERROR");
+        assert_eq!(normalize_level(""), "INFO");
+        assert_eq!(normalize_level("silent"), "INFO");
+    }
+
+    #[test]
+    fn redacts_every_bearer_value_in_a_log_line() {
+        assert_eq!(
+            redact_text("first Bearer aaa-token then Bearer bbb-token done"),
+            "first Bearer *** then Bearer *** done"
+        );
+    }
+
+    #[test]
+    fn redacts_colon_and_quoted_secret_forms() {
+        assert_eq!(
+            redact_text("password: hunter2 retrying"),
+            "password: *** retrying"
+        );
+        assert_eq!(
+            redact_text(r#"{"token": "abc123", "level": "info"}"#),
+            r#"{"token": "***", "level": "info"}"#
+        );
+        assert_eq!(
+            redact_text("client-secret='shh' next"),
+            "client-secret='***' next"
+        );
+    }
+
+    #[test]
+    fn empty_secret_values_are_left_untouched() {
+        assert_eq!(redact_text("token= next"), "token= next");
+        assert_eq!(redact_text("token="), "token=");
+        assert_eq!(redact_text("no secrets here"), "no secrets here");
+        assert_eq!(redact_text("tokens: 5 refreshed"), "tokens: 5 refreshed");
     }
 
     #[test]

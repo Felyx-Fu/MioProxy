@@ -16,6 +16,7 @@ export const connectionStore = {
     return () => listeners.delete(listener);
   },
   setLoading: (loading: boolean) => {
+    if (state.loading === loading) return;
     state = { ...state, loading };
     listeners.forEach((listener) => listener());
   },

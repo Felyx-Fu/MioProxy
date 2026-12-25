@@ -429,13 +429,23 @@ export default function App({ initialState }: { initialState?: AppInitialState }
   }
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    const poll = () => {
       void refreshStatus();
       void refreshSystemProxy();
       void refreshServiceConnection();
       void refreshTun();
+    };
+    const timer = window.setInterval(() => {
+      if (!document.hidden) poll();
     }, 2500);
-    return () => window.clearInterval(timer);
+    const onVisibilityChange = () => {
+      if (!document.hidden) poll();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [refreshServiceConnection, refreshStatus, refreshSystemProxy, refreshTun]);
 
   useEffect(() => {
@@ -524,8 +534,17 @@ export default function App({ initialState }: { initialState?: AppInitialState }
 
   useEffect(() => {
     if (!coreReady) return;
-    const timer = window.setInterval(() => void refreshProxies(), 5000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshProxies();
+    }, 5000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) void refreshProxies();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [coreReady, refreshProxies]);
 
   const selectableProxyGroups = Object.entries(proxies?.proxies ?? {}).filter(([, group]) =>

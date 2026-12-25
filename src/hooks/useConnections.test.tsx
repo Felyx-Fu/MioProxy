@@ -65,3 +65,29 @@ it("keeps the new request locked when an old request finishes", async () => {
   expect(result.current.data).toEqual(snapshot);
   expect(result.current.loading).toBe(false);
 });
+
+it("skips interval polling while hidden and refreshes immediately when visible again", async () => {
+  vi.useFakeTimers();
+  const setHidden = (hidden: boolean) =>
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  try {
+    const fetch = vi.spyOn(mihomoApi, "connections").mockResolvedValue(snapshot);
+    renderHook(() => useConnections(true));
+    await act(async () => {});
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    setHidden(true);
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    setHidden(false);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    await act(async () => { vi.advanceTimersByTime(2000); });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  } finally {
+    setHidden(false);
+    vi.useRealTimers();
+  }
+});

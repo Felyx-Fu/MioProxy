@@ -22,7 +22,14 @@ enum UiLocale {
 
 impl UiLocale {
     fn from_system_name(locale: &str) -> Self {
-        if locale.trim().to_ascii_lowercase().starts_with("zh") {
+        let locale = locale.trim().to_ascii_lowercase();
+        // `zh`, `zh-CN` and `zh_Hans` are Chinese; a name that merely starts
+        // with the letters (e.g. `zha`) is a different language.
+        let is_chinese = locale == "zh"
+            || locale
+                .strip_prefix("zh")
+                .is_some_and(|rest| rest.starts_with(['-', '_']));
+        if is_chinese {
             Self::ZhCn
         } else {
             Self::EnUs
@@ -357,5 +364,49 @@ mod tests {
     fn falls_back_to_english_for_unsupported_system_locales() {
         assert_eq!(UiLocale::from_system_name("en-GB"), UiLocale::EnUs);
         assert_eq!(UiLocale::from_system_name("fr-FR"), UiLocale::EnUs);
+    }
+
+    #[test]
+    fn system_locale_matching_is_case_and_boundary_aware() {
+        assert_eq!(UiLocale::from_system_name("zh"), UiLocale::ZhCn);
+        assert_eq!(UiLocale::from_system_name(" ZH_cn "), UiLocale::ZhCn);
+        assert_eq!(UiLocale::from_system_name("zha"), UiLocale::EnUs);
+        assert_eq!(UiLocale::from_system_name(""), UiLocale::EnUs);
+    }
+
+    #[test]
+    fn current_node_text_uses_locale_punctuation() {
+        assert_eq!(
+            UiLocale::EnUs.current_node_text("HK-01"),
+            "Current node: HK-01"
+        );
+        assert_eq!(UiLocale::ZhCn.current_node_text("HK-01"), "当前节点：HK-01");
+    }
+
+    #[test]
+    fn tray_labels_are_complete_in_both_locales() {
+        for locale in [UiLocale::EnUs, UiLocale::ZhCn] {
+            let labels = locale.labels();
+            for label in [
+                labels.show_window,
+                labels.enable_proxy,
+                labels.disable_proxy,
+                labels.current_node,
+                labels.not_running,
+                labels.exit,
+            ] {
+                assert!(!label.trim().is_empty());
+            }
+            assert_ne!(labels.enable_proxy, labels.disable_proxy);
+        }
+    }
+
+    #[test]
+    fn locale_request_deserializes_frontend_values_only() {
+        let zh: UiLocaleRequest = serde_json::from_str(r#""zh-CN""#).unwrap();
+        assert_eq!(UiLocale::from(zh), UiLocale::ZhCn);
+        let en: UiLocaleRequest = serde_json::from_str(r#""en-US""#).unwrap();
+        assert_eq!(UiLocale::from(en), UiLocale::EnUs);
+        assert!(serde_json::from_str::<UiLocaleRequest>(r#""fr-FR""#).is_err());
     }
 }

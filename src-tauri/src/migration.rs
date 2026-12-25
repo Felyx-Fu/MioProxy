@@ -57,7 +57,9 @@ pub(crate) fn ensure_current(app: &AppHandle) -> Result<SchemaState, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{migrate_state, SchemaState, CURRENT_SCHEMA_VERSION};
+    use super::{
+        migrate_state, read_schema_at, write_schema_at, SchemaState, CURRENT_SCHEMA_VERSION,
+    };
 
     #[test]
     fn missing_and_old_schema_versions_migrate_idempotently() {
@@ -72,6 +74,42 @@ mod tests {
             .config_schema_version,
             CURRENT_SCHEMA_VERSION
         );
+    }
+
+    #[test]
+    fn schema_file_round_trips_and_missing_file_reads_as_none() {
+        let root =
+            std::env::temp_dir().join(format!("mioproxy-migration-test-{}", std::process::id()));
+        let path = root.join("config-schema.json");
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(read_schema_at(&path).unwrap(), None);
+        let state = SchemaState {
+            config_schema_version: CURRENT_SCHEMA_VERSION,
+        };
+        write_schema_at(&path, state).unwrap();
+        assert_eq!(read_schema_at(&path).unwrap(), Some(state));
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("configSchemaVersion"),
+            "written: {written}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn corrupt_schema_file_errors_without_being_replaced() {
+        let root =
+            std::env::temp_dir().join(format!("mioproxy-migration-corrupt-{}", std::process::id()));
+        let path = root.join("config-schema.json");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&path, "{not json").unwrap();
+
+        let error = read_schema_at(&path).unwrap_err();
+        assert!(error.contains("损坏"), "error: {error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{not json");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
