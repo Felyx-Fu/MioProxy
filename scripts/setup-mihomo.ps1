@@ -141,8 +141,21 @@ try {
     Write-Host "SHA-256 verified: $manifestSha256" -ForegroundColor Green
 
     Write-Host "[3/4] Extracting..." -ForegroundColor Cyan
-    Expand-Archive -Path $zipFile -DestinationPath $tempDir -Force
-    $exe = Get-ChildItem -Path $tempDir -Filter "mihomo*.exe" -Recurse | Select-Object -First 1
+    # Expand-Archive fails on some runners with a missing ExtractToDirectory
+    # overload; extract via .NET directly (works in Windows PowerShell 5.1
+    # and pwsh 7). Extract into a fresh subdirectory so no existing file
+    # can collide with an archive entry.
+    $extractDir = Join-Path $tempDir "extracted"
+    New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+    }
+    catch {
+        # pwsh 7 already has the type loaded; only fail if it is truly absent.
+        if (-not ("System.IO.Compression.ZipFile" -as [type])) { throw }
+    }
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipFile, $extractDir)
+    $exe = Get-ChildItem -Path $extractDir -Filter "mihomo*.exe" -Recurse | Select-Object -First 1
     if (-not $exe) { throw "Downloaded archive did not contain mihomo.exe." }
     $actualBinaryDigest = Get-Sha256 -Path $exe.FullName
     Assert-PinnedSha256 -Expected $binarySha256 -Actual $actualBinaryDigest -Artifact "extracted Mihomo executable"
