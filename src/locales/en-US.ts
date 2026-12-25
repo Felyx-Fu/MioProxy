@@ -3,11 +3,7 @@ export const enUS = {
   "home.subscription": "Current subscription",
   "home.noSubscription": "No subscription enabled",
   "home.subscriptionActive": "Enabled during this session.",
-<<<<<<< HEAD
   "home.subscriptionHint": "Import a subscription; MioProxy downloads and enables it in the background, then you choose a node.",
-=======
-  "home.subscriptionHint": "Import a subscription and enable it to load its nodes and rules.",
->>>>>>> a131c10b1e6f0d0a927fe847504073c7eec134b7
   "home.manageSubscriptions": "Manage subscriptions",
   "home.network": "Network access",
   "home.systemProxyHint": "For apps that follow Windows proxy settings.",
@@ -15,7 +11,6 @@ export const enUS = {
   "home.tunHint": "Route traffic through the virtual adapter.",
   "home.modeHint": "Routing mode is independent of system proxy and TUN.",
   "home.modeUnavailable": "Waiting for the running core.",
-<<<<<<< HEAD
   "subscriptions.flow": "Import a link → background download and enable → choose a node.",
   "subscriptions.optionalName": "Name (optional)",
   "subscriptions.import": "Import",
@@ -24,18 +19,9 @@ export const enUS = {
   "subscriptions.download": "Download",
   "subscriptions.edit": "Overrides",
   "subscriptions.processing": "Processing in the background…",
-=======
-  "subscriptions.flow": "Import a link, enable a subscription, then choose a node.",
-  "subscriptions.optionalName": "Name (optional)",
-  "subscriptions.import": "Import",
-  "subscriptions.active": "Enabled this session",
   "subscriptions.reload": "Reload",
-  "subscriptions.activate": "Enable",
-  "subscriptions.download": "Download",
-  "subscriptions.edit": "Overrides",
   "subscriptions.select": "Select",
   "subscriptions.selected": "Selected",
->>>>>>> a131c10b1e6f0d0a927fe847504073c7eec134b7
   "subscriptions.needsDownload": "Download the configuration before enabling it.",
   "subscriptions.emptyHint": "Paste a subscription URL above. Nodes and policy groups appear after the configuration is enabled.",
   "preview.fixtureNotice": "Demo data · Profiles, nodes and traffic are simulated, not your current configuration",
@@ -491,6 +477,14 @@ export const enUS = {
   "settings.network.tun.recoveryPending": "Recovery pending",
   "settings.network.dns.title": "DNS",
   "settings.network.dns.description": "Edit DNS values used when building the selected Profile preview.",
+  "settings.network.delayTest.title": "Latency test",
+  "settings.network.delayTest.description": "Optional HTTPS URL overrides the proxy group's test URL. Leave empty to use the group URL or the default. Timeout is clamped to 1000–10000 ms.",
+  "settings.network.delayTest.urlLabel": "Latency test URL",
+  "settings.network.delayTest.urlPlaceholder": "https://www.gstatic.com/generate_204",
+  "settings.network.delayTest.timeoutLabel": "Latency test timeout (ms)",
+  "settings.network.delayTest.save": "Save",
+  "settings.network.delayTest.saved": "Latency test settings saved.",
+  "settings.network.delayTest.invalidUrl": "Enter an https:// URL, or leave the field empty.",
   "settings.core.mihomo.title": "Mihomo Core",
   "settings.core.mihomo.description": "Core is Ready only after authenticated Controller health checks succeed.",
   "settings.core.runtime.title": "Runtime configuration",

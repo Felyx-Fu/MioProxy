@@ -23,7 +23,7 @@ import { useTraffic } from "./hooks/useTraffic";
 import { useLogs } from "./hooks/useLogs";
 import { isNativeRuntime } from "./appearance/AppearanceProvider";
 import { useI18n } from "./i18n/I18nProvider";
-import { currentNodeDelayContext, proxyDelayBusyKey, proxyDelayKey } from "./utils/latency";
+import { currentNodeDelayContext, loadDelayTestSettings, proxyDelayBusyKey, proxyDelayKey } from "./utils/latency";
 
 export type AppInitialState = {
   selectedProfileId?: string | null;
@@ -537,9 +537,13 @@ export default function App({ initialState }: { initialState?: AppInitialState }
       ? "PROXY"
       : selectableProxyGroups[0]?.[0] ?? null;
   const currentNode = resolvedProxyGroup ? proxies?.proxies[resolvedProxyGroup]?.now ?? null : null;
+  // Re-read on every render so saving latency settings takes effect without a restart.
+  const delayTestSettings = loadDelayTestSettings();
   const currentDelayContext = useMemo<ProxyDelayContext | null>(() => {
-    return currentNodeDelayContext(proxies, resolvedProxyGroup, currentNode);
+    return currentNodeDelayContext(proxies, resolvedProxyGroup, currentNode, delayTestSettings);
   }, [
+    delayTestSettings.url,
+    delayTestSettings.timeoutMs,
     currentNode,
     proxies?.proxies[currentNode ?? ""]?.type,
     proxies?.proxies[currentNode ?? ""]?.["provider-name"],

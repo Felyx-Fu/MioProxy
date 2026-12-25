@@ -89,7 +89,8 @@ describe("Profile import workflow", () => {
 
     await waitFor(() => {
       expect(calls.some(({ command }) => command === "profile_apply")).toBe(true);
-      expect(screen.getByRole("button", { name: "Enabled this session" })).toBeInTheDocument();
+      expect(screen.getByText("Enabled this session")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Reload" })).toBeEnabled();
     });
 
     const workflowCommands = calls

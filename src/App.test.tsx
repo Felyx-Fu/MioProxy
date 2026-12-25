@@ -13,6 +13,7 @@ describe("App automatic proxy latency", () => {
 
   beforeEach(() => {
     calls = [];
+    window.localStorage.clear();
     (window as Window & { __MIOPROXY_VISUAL_PREVIEW__?: boolean }).__MIOPROXY_VISUAL_PREVIEW__ = true;
     mockIPC((command: string, args?: InvokeArgs) => {
       calls.push({ command, args });
@@ -81,6 +82,7 @@ describe("App automatic proxy latency", () => {
         proxy: "same node",
         provider: "PROXY",
         testUrl: "https://active.example.test/204",
+        timeoutMs: 5000,
         kind: "provider",
       },
     });
