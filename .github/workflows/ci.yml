@@ -23,4 +23,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - run: New-Item -ItemType File -Force src-tauri/binaries/mihomo-x86_64-pc-windows-msvc.exe
       - run: cargo check --manifest-path src-tauri/Cargo.toml
