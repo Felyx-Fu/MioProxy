@@ -6,6 +6,7 @@
 
 Subscriptions · Proxy Groups · System Proxy · TUN · Rules · Traffic · Secure Updates
 
+[![CI](https://github.com/Felyx-Fu/MioProxy/actions/workflows/ci.yml/badge.svg)](https://github.com/Felyx-Fu/MioProxy/actions/workflows/ci.yml)
 [![Latest GitHub release](https://img.shields.io/github/v/release/Felyx-Fu/MioProxy?display_name=tag&sort=semver)](https://github.com/Felyx-Fu/MioProxy/releases/latest)
 [![Windows](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows&logoColor=white)](https://github.com/Felyx-Fu/MioProxy)
 [![GPL-3.0 license](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
@@ -35,7 +36,7 @@ rules, traffic, connections, and logs.
 - **Proxy groups and node selection** — Inspect groups, switch nodes, and
   choose the active route without leaving the application.
 - **Latency testing** — Test node reachability and compare latency when
-  selecting a route.
+  selecting a route, with a configurable test URL and timeout in Settings.
 - **System Proxy** — Enable or disable Windows System Proxy from MioProxy.
 - **TUN** — Use Mihomo TUN mode when application-wide traffic handling is
   needed.

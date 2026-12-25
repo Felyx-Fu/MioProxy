@@ -1,5 +1,5 @@
 export function formatBytes(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  if (value === null || value === undefined || !Number.isFinite(value) || value < 0) return "—";
   if (value < 1024) return `${Math.round(value)} B`;
   const units = ["KB", "MB", "GB", "TB"];
   let amount = value;
@@ -40,7 +40,7 @@ export function maskUrl(value: string): string {
 }
 
 export function latencyTone(delay: number | null | undefined): "fast" | "medium" | "slow" | "unknown" {
-  if (delay === null || delay === undefined || !Number.isFinite(delay)) return "unknown";
+  if (delay === null || delay === undefined || !Number.isFinite(delay) || delay < 0) return "unknown";
   if (delay < 160) return "fast";
   if (delay < 350) return "medium";
   return "slow";

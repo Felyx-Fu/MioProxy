@@ -11,3 +11,6 @@ artifacts/
 src-tauri/target/
 src-tauri/binaries/*.exe
 !src-tauri/binaries/README.md
+
+.playwright-cli/
+output/
