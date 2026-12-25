@@ -1,6 +1,18 @@
 import type { ProxiesResponse, ProxyDelayContext, ProxyEntryKind, ProxyGroup } from "../api/mihomo";
 
 export const DEFAULT_DELAY_TEST_URL = "https://www.gstatic.com/generate_204";
+export const DELAY_TEST_SETTINGS_STORAGE_KEY = "mioproxy.delayTest.v1";
+export const DEFAULT_DELAY_TIMEOUT_MS = 5_000;
+export const DELAY_TIMEOUT_MIN_MS = 1_000;
+export const DELAY_TIMEOUT_MAX_MS = 10_000;
+
+export type DelayTestSettings = {
+  /** Empty means: fall back to the proxy group's testUrl, then the default URL. */
+  url: string;
+  timeoutMs: number;
+};
+
+export type DelayTestSettingsStorage = Pick<Storage, "getItem" | "setItem">;
 
 const PROXY_GROUP_TYPES = new Set([
   "Selector",
@@ -24,6 +36,74 @@ export function effectiveDelayTestUrl(testUrl?: string): string {
   return trimmed || DEFAULT_DELAY_TEST_URL;
 }
 
+export function clampDelayTimeoutMs(timeoutMs: number | undefined): number {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs)) return DEFAULT_DELAY_TIMEOUT_MS;
+  return Math.min(DELAY_TIMEOUT_MAX_MS, Math.max(DELAY_TIMEOUT_MIN_MS, Math.round(timeoutMs)));
+}
+
+/** Only HTTPS test URLs are accepted as a user-configured override. */
+export function isValidDelayTestUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed.startsWith("https://")) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function normalizeDelayTestSettings(value: unknown): DelayTestSettings {
+  const candidate = value && typeof value === "object"
+    ? value as { url?: unknown; timeoutMs?: unknown }
+    : {};
+  const url = typeof candidate.url === "string" && isValidDelayTestUrl(candidate.url)
+    ? candidate.url.trim()
+    : "";
+  const timeoutMs = typeof candidate.timeoutMs === "number"
+    ? clampDelayTimeoutMs(candidate.timeoutMs)
+    : DEFAULT_DELAY_TIMEOUT_MS;
+  return { url, timeoutMs };
+}
+
+function getStorage(): DelayTestSettingsStorage | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const storage = window.localStorage;
+    return typeof storage.getItem === "function" && typeof storage.setItem === "function" ? storage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadDelayTestSettings(
+  storage: DelayTestSettingsStorage | null = getStorage(),
+): DelayTestSettings {
+  if (!storage) return { url: "", timeoutMs: DEFAULT_DELAY_TIMEOUT_MS };
+  try {
+    const raw = storage.getItem(DELAY_TEST_SETTINGS_STORAGE_KEY);
+    if (!raw) return { url: "", timeoutMs: DEFAULT_DELAY_TIMEOUT_MS };
+    return normalizeDelayTestSettings(JSON.parse(raw) as unknown);
+  } catch {
+    return { url: "", timeoutMs: DEFAULT_DELAY_TIMEOUT_MS };
+  }
+}
+
+export function saveDelayTestSettings(
+  settings: DelayTestSettings,
+  storage: DelayTestSettingsStorage | null = getStorage(),
+): DelayTestSettings {
+  const normalized = normalizeDelayTestSettings(settings);
+  if (storage) {
+    try {
+      storage.setItem(DELAY_TEST_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      // Latency testing remains usable when WebView storage is unavailable or full.
+    }
+  }
+  return normalized;
+}
+
 export function providerNameForEntry(entry: ProxyGroup | undefined): string | undefined {
   const rawProvider = entry?.["provider-name"]?.trim() || entry?.providerName?.trim();
   return rawProvider || undefined;
@@ -42,6 +122,7 @@ export function createProxyDelayContext(
   groupEntry: ProxyGroup | undefined,
   proxy: string,
   proxyEntry: ProxyGroup | undefined,
+  settings: DelayTestSettings = loadDelayTestSettings(),
 ): ProxyDelayContext {
   const memberContext = groupEntry?.memberContexts?.[proxy];
   const kind = memberContext?.kind ?? proxyEntryKind(proxyEntry);
@@ -50,11 +131,16 @@ export function createProxyDelayContext(
     : kind === "provider"
       ? providerNameForEntry(proxyEntry)
       : undefined;
+  // Priority: user-configured URL > group testUrl > backend default
+  // (DEFAULT_DELAY_TEST_URL, applied by effectiveDelayTestUrl / the backend).
+  const configuredUrl = isValidDelayTestUrl(settings.url) ? settings.url.trim() : "";
+  const testUrl = configuredUrl || groupEntry?.testUrl?.trim() || undefined;
   return {
     group,
     proxy,
     ...(provider ? { provider } : {}),
-    ...(groupEntry?.testUrl ? { testUrl: groupEntry.testUrl } : {}),
+    ...(testUrl ? { testUrl } : {}),
+    timeoutMs: clampDelayTimeoutMs(settings.timeoutMs),
     ...(groupEntry?.expectedStatus ? { expectedStatus: groupEntry.expectedStatus } : {}),
     kind,
   };
@@ -64,9 +150,10 @@ export function currentNodeDelayContext(
   proxies: ProxiesResponse | null,
   group: string | null,
   proxy: string | null,
+  settings: DelayTestSettings = loadDelayTestSettings(),
 ): ProxyDelayContext | null {
   if (!proxies || !group || !proxy) return null;
-  return createProxyDelayContext(group, proxies.proxies[group], proxy, proxies.proxies[proxy]);
+  return createProxyDelayContext(group, proxies.proxies[group], proxy, proxies.proxies[proxy], settings);
 }
 
 export function proxyDelayKey(context: ProxyDelayContext): string {
@@ -76,6 +163,7 @@ export function proxyDelayKey(context: ProxyDelayContext): string {
     context.provider ?? "",
     context.kind,
     effectiveDelayTestUrl(context.testUrl),
+    String(clampDelayTimeoutMs(context.timeoutMs)),
     context.expectedStatus ?? "",
   ].map((part) => encodeURIComponent(part)).join("|");
 }

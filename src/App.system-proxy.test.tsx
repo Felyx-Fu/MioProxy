@@ -86,6 +86,19 @@ function systemProxyRow() {
   return screen.getByText("System Proxy", { exact: true, selector: "dt" }).parentElement as HTMLElement;
 }
 
+// The action button is rendered from the first frame but stays disabled
+// until the core status round-trip flips coreState to "ready".
+// findByRole alone can return it while still disabled, and a click on a
+// disabled button is swallowed, so the transition never starts. On a
+// loaded CI runner that render lags behind the click; wait for enabled.
+async function findEnabledButton(name: string) {
+  await screen.findByRole("button", { name });
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name })).toBeEnabled();
+  });
+  return screen.getByRole("button", { name });
+}
+
 afterEach(() => {
   cleanup();
 });
@@ -105,12 +118,16 @@ describe("Dashboard System Proxy synchronization", () => {
     let commandReturned = false;
     let observedEnabled = false;
     const authoritativeRefresh = deferred<SystemProxyStatus>();
-    let statusCalls = 0;
+    const authoritativeRequested = deferred<void>();
+    let authoritativeCalls = 0;
 
     installIPC((command) => {
       if (command === "system_proxy_status") {
-        statusCalls += 1;
-        if (commandReturned) return authoritativeRefresh.promise;
+        if (commandReturned) {
+          authoritativeCalls += 1;
+          authoritativeRequested.resolve();
+          return authoritativeRefresh.promise;
+        }
         return systemProxyStatus(false);
       }
       commandReturned = true;
@@ -121,15 +138,25 @@ describe("Dashboard System Proxy synchronization", () => {
     });
 
     renderApp();
-    fireEvent.click(await screen.findByRole("button", { name: "Enable proxy" }));
+    fireEvent.click(await findEnabledButton("Enable proxy"));
 
+    // Deterministic midpoint: the command has returned and the authoritative
+    // status read is in flight but unresolved. Until it resolves the UI must
+    // stay in the enabling state (polling refreshes are guarded while a
+    // transition is in flight), so Working/Pending are stable, not a
+    // transient frame that has to be caught. Counting raw status calls
+    // instead would conflate mount, pre-check, authoritative, and polling
+    // reads.
+    await authoritativeRequested.promise;
     await waitFor(() => {
-      expect(statusCalls).toBeGreaterThanOrEqual(3);
       expect(screen.getByRole("button", { name: "Working…" })).toBeInTheDocument();
       expect(screen.getByText("Pending", { exact: true })).toBeInTheDocument();
     });
     expect(observedEnabled).toBe(true);
+    expect(authoritativeCalls).toBe(1);
+    // The success toast must not appear on the stale command response alone.
     expect(screen.queryByText("系统代理已开启")).not.toBeInTheDocument();
+    expect(systemProxyRow()).not.toHaveTextContent("Enabled");
 
     authoritativeRefresh.resolve(systemProxyStatus(true));
 
@@ -152,7 +179,7 @@ describe("Dashboard System Proxy synchronization", () => {
     });
 
     renderApp();
-    fireEvent.click(await screen.findByRole("button", { name: "Enable proxy" }));
+    fireEvent.click(await findEnabledButton("Enable proxy"));
 
     await waitFor(() => {
       expect(commandReturned).toBe(true);
@@ -175,7 +202,7 @@ describe("Dashboard System Proxy synchronization", () => {
     });
 
     renderApp();
-    fireEvent.click(await screen.findByRole("button", { name: "Disable proxy" }));
+    fireEvent.click(await findEnabledButton("Disable proxy"));
 
     await waitFor(() => {
       expect(systemProxyRow()).toHaveTextContent("Disabled");
@@ -205,7 +232,7 @@ describe("Dashboard System Proxy synchronization", () => {
 
     renderApp();
     await initialRefreshStarted.promise;
-    fireEvent.click(await screen.findByRole("button", { name: "Enable proxy" }));
+    fireEvent.click(await findEnabledButton("Enable proxy"));
 
     await waitFor(() => {
       expect(systemProxyRow()).toHaveTextContent("Enabled");
@@ -230,7 +257,7 @@ describe("Dashboard System Proxy synchronization", () => {
       return systemProxyStatus(true);
     });
     renderApp();
-    fireEvent.click(await screen.findByRole("button", { name: "Enable proxy" }));
+    fireEvent.click(await findEnabledButton("Enable proxy"));
     await screen.findByRole("button", { name: "Disable proxy" });
     await act(async () => { old.reject(new Error("obsolete status read failed")); });
     expect(systemProxyRow()).toHaveTextContent("Enabled");

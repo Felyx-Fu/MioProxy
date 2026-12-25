@@ -1,16 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { ProxyGroup } from "../api/mihomo";
 import {
   DEFAULT_DELAY_TEST_URL,
+  DEFAULT_DELAY_TIMEOUT_MS,
+  DELAY_TEST_SETTINGS_STORAGE_KEY,
+  clampDelayTimeoutMs,
   createProxyDelayContext,
   currentNodeDelayContext,
   effectiveDelayTestUrl,
+  isValidDelayTestUrl,
+  loadDelayTestSettings,
   providerNameForEntry,
   proxyDelayKey,
   proxyEntryKind,
+  saveDelayTestSettings,
 } from "./latency";
 
 describe("proxy latency context", () => {
+  beforeEach(() => window.localStorage.clear());
+
   it("uses the active group URL and the HTTPS fallback without user settings", () => {
     expect(effectiveDelayTestUrl(undefined)).toBe(DEFAULT_DELAY_TEST_URL);
     expect(effectiveDelayTestUrl("  ")).toBe(DEFAULT_DELAY_TEST_URL);
@@ -119,5 +127,78 @@ describe("proxy latency context", () => {
     const otherUrl = { ...first, testUrl: "https://b.example.test/204" };
 
     expect(new Set([proxyDelayKey(first), proxyDelayKey(otherGroup), proxyDelayKey(otherProvider), proxyDelayKey(otherUrl)]).size).toBe(4);
+  });
+
+  it("prefers the user-configured URL and timeout over the group testUrl", () => {
+    const group = { type: "URLTest", testUrl: "https://group.example.test/204" };
+    const entry = { type: "Vmess" };
+
+    expect(createProxyDelayContext("G", group, "node", entry, {
+      url: "https://user.example.test/204",
+      timeoutMs: 2_500,
+    })).toMatchObject({ testUrl: "https://user.example.test/204", timeoutMs: 2_500 });
+
+    // Empty user URL falls back to the group URL; no group URL leaves the
+    // backend default (generate_204) in effect.
+    expect(createProxyDelayContext("G", group, "node", entry, {
+      url: "",
+      timeoutMs: 3_000,
+    })).toMatchObject({ testUrl: "https://group.example.test/204", timeoutMs: 3_000 });
+
+    const fallback = createProxyDelayContext("G", { type: "Selector" }, "node", entry, {
+      url: "",
+      timeoutMs: DEFAULT_DELAY_TIMEOUT_MS,
+    });
+    expect(fallback.testUrl).toBeUndefined();
+    expect(effectiveDelayTestUrl(fallback.testUrl)).toBe(DEFAULT_DELAY_TEST_URL);
+    expect(fallback.timeoutMs).toBe(DEFAULT_DELAY_TIMEOUT_MS);
+  });
+
+  it("reads saved settings from localStorage when no settings are passed", () => {
+    saveDelayTestSettings({ url: "https://saved.example.test/204", timeoutMs: 7_500 });
+    expect(window.localStorage.getItem(DELAY_TEST_SETTINGS_STORAGE_KEY)).toContain("saved.example.test");
+
+    const context = createProxyDelayContext(
+      "G",
+      { type: "URLTest", testUrl: "https://group.example.test/204" },
+      "node",
+      { type: "Vmess" },
+    );
+    expect(context).toMatchObject({ testUrl: "https://saved.example.test/204", timeoutMs: 7_500 });
+  });
+
+  it("clamps the timeout and drops non-HTTPS stored URLs", () => {
+    expect(clampDelayTimeoutMs(undefined)).toBe(DEFAULT_DELAY_TIMEOUT_MS);
+    expect(clampDelayTimeoutMs(Number.NaN)).toBe(DEFAULT_DELAY_TIMEOUT_MS);
+    expect(clampDelayTimeoutMs(10)).toBe(1_000);
+    expect(clampDelayTimeoutMs(60_000)).toBe(10_000);
+
+    window.localStorage.setItem(
+      DELAY_TEST_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ url: "http://insecure.example.test/204", timeoutMs: 99_999 }),
+    );
+    expect(loadDelayTestSettings()).toEqual({ url: "", timeoutMs: 10_000 });
+
+    window.localStorage.setItem(DELAY_TEST_SETTINGS_STORAGE_KEY, "not json");
+    expect(loadDelayTestSettings()).toEqual({ url: "", timeoutMs: DEFAULT_DELAY_TIMEOUT_MS });
+  });
+
+  it("only accepts https:// URLs as a configured test URL", () => {
+    expect(isValidDelayTestUrl("https://example.test/204")).toBe(true);
+    expect(isValidDelayTestUrl(" https://example.test/204 ")).toBe(true);
+    expect(isValidDelayTestUrl("http://example.test/204")).toBe(false);
+    expect(isValidDelayTestUrl("example.test/204")).toBe(false);
+    expect(isValidDelayTestUrl("https://")).toBe(false);
+    expect(isValidDelayTestUrl("")).toBe(false);
+  });
+
+  it("does not reuse latency across different timeouts", () => {
+    const base = createProxyDelayContext("G", { type: "Selector" }, "node", { type: "Vmess" }, {
+      url: "",
+      timeoutMs: 5_000,
+    });
+    expect(proxyDelayKey({ ...base, timeoutMs: 2_000 })).not.toBe(proxyDelayKey(base));
+    // A context without an explicit timeout keys the same as the default.
+    expect(proxyDelayKey({ ...base, timeoutMs: undefined })).toBe(proxyDelayKey(base));
   });
 });
