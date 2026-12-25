@@ -183,6 +183,21 @@ describe("proxy latency context", () => {
     expect(loadDelayTestSettings()).toEqual({ url: "", timeoutMs: DEFAULT_DELAY_TIMEOUT_MS });
   });
 
+  it("returns a stable cached object until the stored value changes", () => {
+    saveDelayTestSettings({ url: "https://cached.example.test/204", timeoutMs: 4_000 });
+    const first = loadDelayTestSettings();
+    expect(loadDelayTestSettings()).toBe(first);
+
+    window.localStorage.setItem(
+      DELAY_TEST_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ url: "https://other.example.test/204", timeoutMs: 4_000 }),
+    );
+    const next = loadDelayTestSettings();
+    expect(next).not.toBe(first);
+    expect(next.url).toBe("https://other.example.test/204");
+    expect(loadDelayTestSettings()).toBe(next);
+  });
+
   it("only accepts https:// URLs as a configured test URL", () => {
     expect(isValidDelayTestUrl("https://example.test/204")).toBe(true);
     expect(isValidDelayTestUrl(" https://example.test/204 ")).toBe(true);

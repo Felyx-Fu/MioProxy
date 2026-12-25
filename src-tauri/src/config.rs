@@ -431,6 +431,19 @@ pub(crate) fn preserve_failed_runtime_diagnostics_at(
     write_atomic(&artifact_dir.join("summary.json"), &summary_json)
 }
 
+/// Lowercase hex encoding with a single pre-sized allocation. Shared by the
+/// random token / temp-file suffix generators that previously formatted each
+/// byte into its own `String`.
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    encoded
+}
+
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -449,10 +462,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     for _ in 0..8 {
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).map_err(|e| format!("生成临时文件名失败：{e}"))?;
-        let suffix = random
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let suffix = hex_encode(&random);
         let candidate = parent.join(format!(".{file_name}.{suffix}.tmp"));
         match fs::OpenOptions::new()
             .write(true)
@@ -1741,11 +1751,12 @@ mod tests {
     use super::{
         active_profile_id_at, active_runtime_value_at, actual_runtime_mixed_port_at,
         apply_auto_outbound_compatibility_with, build_value_at, clear_actual_runtime_mixed_port_at,
-        commit_actual_runtime_mixed_port_at, commit_runtime_state_at, listener_owner, merge_values,
-        mihomo_path_for_external_process, port_is_available, prepare_runtime_resources_at,
-        preserve_failed_runtime_diagnostics_at, restore_active_runtime_config_at,
-        runtime_mixed_port_at, scan_available_port, select_available_port,
-        set_active_profile_id_at, set_tun_enabled_at, validate_config, ListenerOwner,
+        commit_actual_runtime_mixed_port_at, commit_runtime_state_at, hex_encode, listener_owner,
+        merge_values, mihomo_path_for_external_process, port_is_available,
+        prepare_runtime_resources_at, preserve_failed_runtime_diagnostics_at,
+        restore_active_runtime_config_at, runtime_mixed_port_at, scan_available_port,
+        select_available_port, set_active_profile_id_at, set_tun_enabled_at, validate_config,
+        write_atomic, ListenerOwner,
     };
     #[cfg(windows)]
     use super::{windows_tcp_listener_diagnostics, windows_tcp_listener_uses_port};
@@ -2357,5 +2368,45 @@ rules: ['DOMAIN,old.example,PROXY', 'MATCH,DIRECT']
         );
 
         let _ = fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn hex_encode_matches_lowercase_zero_padded_format() {
+        assert_eq!(hex_encode(&[]), "");
+        assert_eq!(hex_encode(&[0x00, 0x0f, 0x10, 0xab, 0xff]), "000f10abff");
+        let bytes: Vec<u8> = (0u8..=255).collect();
+        let expected: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(hex_encode(&bytes), expected);
+    }
+
+    #[test]
+    fn write_atomic_creates_parents_overwrites_and_leaves_no_temp_file() {
+        let root = std::env::temp_dir().join(format!(
+            "mioproxy-write-atomic-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = root.join("nested").join("state.json");
+
+        write_atomic(&path, b"first").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        write_atomic(&path, b"second-longer").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second-longer");
+        write_atomic(&path, b"x").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"x");
+
+        let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temp files left behind: {leftovers:?}"
+        );
+        let _ = fs::remove_dir_all(root);
     }
 }

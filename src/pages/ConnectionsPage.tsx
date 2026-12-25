@@ -1,5 +1,5 @@
 import { Eye, Pause, Play, RefreshCw, Search, ShieldClose, Unplug, X } from "lucide-react";
-import { KeyboardEvent, MouseEvent, useEffect, useMemo, useState } from "react";
+import { KeyboardEvent, memo, MouseEvent, useEffect, useMemo, useState } from "react";
 import type { ConnectionsResponse, MihomoConnection } from "../api/mihomo";
 import { ConfirmDialog } from "../components/Feedback";
 import { ContextMenu } from "../components/ContextMenu";
@@ -49,6 +49,43 @@ function ConnectionDetails({ connection, busy, onDismiss, onCloseConnection }: {
   );
 }
 
+
+// Polling replaces connection objects every 2s, so compare the rendered
+// fields: unchanged rows skip re-render even though identity changed.
+const ConnectionRow = memo(function ConnectionRow({ connection, index, selected, onSelect, onContextMenu }: {
+  connection: MihomoConnection;
+  index: number;
+  selected: boolean;
+  onSelect: (id: string) => void;
+  onContextMenu: (event: MouseEvent, connection: MihomoConnection) => void;
+}) {
+  return (
+    <tr id={`connection-row-${index}`} tabIndex={-1} className={selected ? "selected-row" : ""} onClick={() => onSelect(connection.id)} onContextMenu={(event) => onContextMenu(event, connection)}>
+      <td title={connectionTarget(connection)}>{connectionHost(connection)}</td>
+      <td title={connection.metadata.processPath || undefined}>{processName(connection)}</td>
+      <td>{connection.metadata.network || "—"}</td>
+      <td title={connection.rulePayload || undefined}>{connection.rule || "—"}</td>
+      <td title={connectionChain(connection)}>{connectionChain(connection)}</td>
+      <td>{formatBytes(connection.upload)}</td>
+      <td>{formatBytes(connection.download)}</td>
+    </tr>
+  );
+}, (prev, next) => prev.index === next.index && prev.selected === next.selected
+  && prev.connection.id === next.connection.id
+  && prev.connection.upload === next.connection.upload
+  && prev.connection.download === next.connection.download
+  && prev.connection.rule === next.connection.rule
+  && prev.connection.rulePayload === next.connection.rulePayload
+  && connectionTarget(prev.connection) === connectionTarget(next.connection)
+  && processName(prev.connection) === processName(next.connection)
+  && prev.connection.metadata.network === next.connection.metadata.network
+  && prev.connection.metadata.processPath === next.connection.metadata.processPath
+  && connectionChain(prev.connection) === connectionChain(next.connection));
+
+// Render an initial slice; more rows load on demand instead of keeping
+// hundreds of table rows live through every poll.
+const RENDER_PAGE = 250;
+
 export function ConnectionsPage({ state, onRefresh, onClose, onCloseAll }: {
   state: { data: ConnectionsResponse | null; loading: boolean; error: string | null };
   onRefresh: () => Promise<void>;
@@ -66,15 +103,19 @@ export function ConnectionsPage({ state, onRefresh, onClose, onCloseAll }: {
   const [paused, setPaused] = useState(false);
   const [pausedSnapshot, setPausedSnapshot] = useState<MihomoConnection[]>([]);
   const [commandError, setCommandError] = useState<string | null>(null);
+  const [renderLimit, setRenderLimit] = useState(RENDER_PAGE);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; connection: MihomoConnection } | null>(null);
 
   const liveConnections = state.data?.connections ?? [];
   const connections = paused ? pausedSnapshot : liveConnections;
   const networks = useMemo(() => [...new Set(liveConnections.map((connection) => connection.metadata.network).filter(Boolean))].sort(), [liveConnections]);
   const visible = useMemo(() => {
+    const term = query.trim().toLowerCase();
     const filtered = connections.filter((connection) => {
+      if (networkFilter !== "all" && connection.metadata.network !== networkFilter) return false;
+      if (!term) return true;
       const haystack = `${processName(connection)} ${connectionTarget(connection)} ${connection.rule} ${connectionChain(connection)}`.toLowerCase();
-      return (!query.trim() || haystack.includes(query.trim().toLowerCase())) && (networkFilter === "all" || connection.metadata.network === networkFilter);
+      return haystack.includes(term);
     });
     const value = (connection: MihomoConnection): string | number => {
       if (sortKey === "host") return connectionHost(connection);
@@ -91,7 +132,7 @@ export function ConnectionsPage({ state, onRefresh, onClose, onCloseAll }: {
       return sortDescending ? -compared : compared;
     });
   }, [connections, networkFilter, query, sortDescending, sortKey]);
-  const rendered = visible.slice(0, 250);
+  const rendered = visible.slice(0, renderLimit);
   const selected = connections.find((connection) => connection.id === selectedId) ?? null;
 
   useEffect(() => {
@@ -186,20 +227,12 @@ export function ConnectionsPage({ state, onRefresh, onClose, onCloseAll }: {
               <thead><tr>{([['host', t("connections.field.host")], ['process', t("connections.field.process")], ['network', t("connections.field.network")], ['rule', t("connections.field.rule")], ['chain', t("connections.field.chain")], ['upload', t("connections.field.upload")], ['download', t("connections.field.download")]] as Array<[SortKey, string]>).map(([key, label]) => <th key={key}><button type="button" onClick={() => changeSort(key)}>{label}{sortKey === key ? sortDescending ? " ↓" : " ↑" : ""}</button></th>)}</tr></thead>
               <tbody tabIndex={0} onKeyDown={tableKeyboard}>
                 {rendered.map((connection, index) => (
-                  <tr id={`connection-row-${index}`} key={connection.id} tabIndex={-1} className={selected?.id === connection.id ? "selected-row" : ""} onClick={() => setSelectedId(connection.id)} onContextMenu={(event) => openContextMenu(event, connection)}>
-                    <td title={connectionTarget(connection)}>{connectionHost(connection)}</td>
-                    <td title={connection.metadata.processPath || undefined}>{processName(connection)}</td>
-                    <td>{connection.metadata.network || "—"}</td>
-                    <td title={connection.rulePayload || undefined}>{connection.rule || "—"}</td>
-                    <td title={connectionChain(connection)}>{connectionChain(connection)}</td>
-                    <td>{formatBytes(connection.upload)}</td>
-                    <td>{formatBytes(connection.download)}</td>
-                  </tr>
+                  <ConnectionRow key={connection.id} connection={connection} index={index} selected={selected?.id === connection.id} onSelect={setSelectedId} onContextMenu={openContextMenu} />
                 ))}
               </tbody>
             </table>
           ) : <div className="table-empty"><Unplug size={20} /><strong>{t(liveConnections.length ? "connections.empty.filterTitle" : "connections.empty.noActiveTitle")}</strong><span>{t(liveConnections.length ? "connections.empty.filterDescription" : "connections.empty.noActiveDescription")}</span></div>}
-          {visible.length > rendered.length && <div className="table-limit-note">{t("connections.limit", { count: visible.length })}</div>}
+          {visible.length > rendered.length && <div className="table-limit-note">{t("connections.limit", { shown: rendered.length, count: visible.length })} <button type="button" className="table-limit-more" onClick={() => setRenderLimit((current) => current + RENDER_PAGE)}>{t("connections.showMore")}</button></div>}
         </div>
         {selected
           ? <ConnectionDetails connection={selected} busy={busyId !== null} onDismiss={() => setSelectedId(null)} onCloseConnection={() => void closeConnection(selected)} />

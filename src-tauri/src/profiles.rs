@@ -78,10 +78,7 @@ fn timestamp() -> u64 {
 fn generate_profile_id() -> Result<String, String> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| format!("生成 Profile ID 失败：{e}"))?;
-    let suffix = random
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let suffix = crate::config::hex_encode(&random);
     Ok(format!("profile-{suffix}"))
 }
 
@@ -102,10 +99,7 @@ fn staged_profile_path(data_dir: &Path, profile_id: &str) -> Result<PathBuf, Str
     }
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|e| format!("生成 Profile 文件名失败：{e}"))?;
-    let suffix = random
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let suffix = crate::config::hex_encode(&random);
     Ok(data_dir
         .join("profiles")
         .join(format!("{profile_id}-{suffix}.yaml")))
@@ -248,7 +242,7 @@ fn proxy_base(url: &Url, name: String, proxy_type: &str) -> Result<Mapping, Stri
     set_string(&mut map, "name", name);
     set_string(&mut map, "type", proxy_type);
     set_string(&mut map, "server", server);
-    map.insert(value_key("port"), serde_yaml::to_value(port).unwrap());
+    map.insert(value_key("port"), Value::Number(port.into()));
     Ok(map)
 }
 
@@ -259,8 +253,9 @@ fn parse_proxy_uri(
 ) -> Result<Value, String> {
     let url = Url::parse(line).map_err(|_| format!("第 {index} 个订阅节点 URL 无效"))?;
     let name = proxy_name(&url, index, used_names)?;
-    let scheme = url.scheme().to_ascii_lowercase();
-    let map = match scheme.as_str() {
+    // The url crate normalizes schemes to lowercase during parsing.
+    let scheme = url.scheme();
+    let map = match scheme {
         "vless" => {
             let mut map = proxy_base(&url, name, "vless")?;
             let uuid = decode_userinfo(url.username(), "VLESS", index)?;
@@ -270,7 +265,9 @@ fn parse_proxy_uri(
             set_string(&mut map, "uuid", uuid);
             set_bool(&mut map, "udp", true);
             let network = query_value(&url, "type").unwrap_or_else(|| "tcp".to_string());
-            set_string(&mut map, "network", network.clone());
+            let is_ws = network.eq_ignore_ascii_case("ws");
+            let is_grpc = network.eq_ignore_ascii_case("grpc");
+            set_string(&mut map, "network", network);
             let security = query_value(&url, "security");
             if security.as_deref().is_some_and(|value| value != "none") {
                 set_bool(&mut map, "tls", true);
@@ -299,7 +296,7 @@ fn parse_proxy_uri(
                 }
                 map.insert(value_key("reality-opts"), Value::Mapping(reality));
             }
-            if network.eq_ignore_ascii_case("ws") {
+            if is_ws {
                 let mut ws = Mapping::new();
                 if let Some(path) = query_value(&url, "path") {
                     set_string(&mut ws, "path", path);
@@ -313,7 +310,7 @@ fn parse_proxy_uri(
                     map.insert(value_key("ws-opts"), Value::Mapping(ws));
                 }
             }
-            if network.eq_ignore_ascii_case("grpc") {
+            if is_grpc {
                 if let Some(service_name) = query_value(&url, "serviceName") {
                     let mut grpc = Mapping::new();
                     set_string(&mut grpc, "grpc-service-name", service_name);
@@ -440,10 +437,7 @@ fn uri_subscription_to_yaml(source: &str) -> Result<String, String> {
     );
 
     let mut root = Mapping::new();
-    root.insert(
-        value_key("mixed-port"),
-        serde_yaml::to_value(7890u16).unwrap(),
-    );
+    root.insert(value_key("mixed-port"), Value::Number(7890.into()));
     set_bool(&mut root, "allow-lan", false);
     set_string(&mut root, "mode", "rule");
     set_string(&mut root, "log-level", "info");
@@ -653,8 +647,8 @@ pub async fn profile_remove(app: AppHandle, id: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        commit_download_metadata, generate_profile_id, normalize_subscription_body,
-        remove_profile_file, staged_profile_path, Profile,
+        commit_download_metadata, count_nodes, generate_profile_id, normalize_subscription_body,
+        remove_profile_file, staged_profile_path, validate_subscription_url, Profile,
     };
     use base64::{engine::general_purpose, Engine as _};
     use serde_yaml::Value;
@@ -877,5 +871,133 @@ mod tests {
         assert!(outside.exists());
         assert!(staged_profile_path(&root, "../outside").is_err());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn subscription_url_must_be_http_with_a_host() {
+        assert_eq!(
+            validate_subscription_url("  https://example.com/sub?token=1  ").unwrap(),
+            "https://example.com/sub?token=1"
+        );
+        assert!(validate_subscription_url("http://127.0.0.1:8080/sub").is_ok());
+        for invalid in [
+            "",
+            "not a url",
+            "ftp://example.com/sub",
+            "file:///etc/passwd",
+            "example.com/sub",
+        ] {
+            assert!(
+                validate_subscription_url(invalid).is_err(),
+                "expected {invalid:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn count_nodes_reads_only_a_proxies_sequence() {
+        assert_eq!(
+            count_nodes("proxies:\n  - {name: A}\n  - {name: B}\n"),
+            Some(2)
+        );
+        assert_eq!(count_nodes("proxies: []\n"), Some(0));
+        assert_eq!(count_nodes("mixed-port: 7890\n"), None);
+        assert_eq!(count_nodes("proxies: not-a-list\n"), None);
+        assert_eq!(count_nodes("proxies: [unclosed\n"), None);
+        assert_eq!(count_nodes(""), None);
+    }
+
+    #[test]
+    fn duplicate_and_missing_proxy_names_are_made_unique() {
+        let source = concat!(
+            "# comment lines and blanks are skipped\n",
+            "\n",
+            "vless://11111111-1111-1111-1111-111111111111@example.com:443#Same\n",
+            "vless://11111111-1111-1111-1111-111111111111@example.com:443#Same\n",
+            "vless://11111111-1111-1111-1111-111111111111@example.com:443#Same\n",
+            "hysteria2://password@example.org:443\n",
+        );
+        let yaml = normalize_subscription_body(source).unwrap();
+        let value = serde_yaml::from_str::<Value>(&yaml).unwrap();
+        let names: Vec<_> = value["proxies"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|proxy| proxy["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Same", "Same 2", "Same 3", "Node 6"]);
+    }
+
+    #[test]
+    fn proxy_uri_errors_name_the_problem() {
+        for (source, expected) in [
+            ("ss://abc@example.com:8388#SS", "协议暂不支持"),
+            ("vless://@example.com:443#NoUuid", "缺少 UUID"),
+            ("hysteria2://@example.org:443#NoPassword", "缺少密码"),
+            ("tuic://example.net:443#NoCreds", "缺少 UUID 或密码"),
+            (
+                "vless://11111111-1111-1111-1111-111111111111@example.com#NoPort",
+                "缺少端口",
+            ),
+            (
+                &general_purpose::STANDARD.encode("# only a comment\n"),
+                "没有可用节点",
+            ),
+        ] {
+            let error = normalize_subscription_body(source).unwrap_err();
+            assert!(
+                error.contains(expected),
+                "{source:?} error {error:?} should mention {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn insecure_query_accepts_common_boolean_spellings_only() {
+        for (query, expected) in [
+            ("insecure=1", Some(true)),
+            ("insecure=TRUE", Some(true)),
+            ("insecure=yes", Some(true)),
+            ("insecure=on", Some(true)),
+            ("insecure=0", None),
+            ("insecure=false", None),
+            ("insecure=maybe", None),
+            ("", None),
+        ] {
+            let source = format!("hysteria2://password@example.org:443?{query}#Hy2");
+            let yaml = normalize_subscription_body(&source).unwrap();
+            let value = serde_yaml::from_str::<Value>(&yaml).unwrap();
+            assert_eq!(
+                value["proxies"][0]["skip-cert-verify"].as_bool(),
+                expected,
+                "query {query:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn uppercase_scheme_and_url_safe_base64_are_accepted() {
+        let yaml = normalize_subscription_body(
+            "VLESS://11111111-1111-1111-1111-111111111111@example.com:443#Upper",
+        )
+        .unwrap();
+        let value = serde_yaml::from_str::<Value>(&yaml).unwrap();
+        assert_eq!(value["proxies"][0]["type"].as_str(), Some("vless"));
+
+        let source = "vless://11111111-1111-1111-1111-111111111111@example.com:443#~?>";
+        let encoded = general_purpose::URL_SAFE_NO_PAD.encode(source);
+        let yaml = normalize_subscription_body(&encoded).unwrap();
+        let value = serde_yaml::from_str::<Value>(&yaml).unwrap();
+        assert_eq!(value["proxies"][0]["name"].as_str(), Some("~?>"));
+    }
+
+    #[test]
+    fn base64_wrapped_yaml_is_unwrapped_and_garbage_is_rejected() {
+        let source = "mixed-port: 7890\nproxies: []\n";
+        let encoded = general_purpose::STANDARD.encode(source);
+        assert_eq!(normalize_subscription_body(&encoded).unwrap(), source);
+
+        let error = normalize_subscription_body("!!!not-base64!!!").unwrap_err();
+        assert!(error.contains("Base64"), "unexpected error: {error}");
     }
 }

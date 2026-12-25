@@ -152,10 +152,7 @@ pub(crate) fn initialize_secret(data_dir: &Path) -> Result<(), String> {
             let mut bytes = [0u8; 32];
             getrandom::fill(&mut bytes)
                 .map_err(|e| format!("生成 Mihomo Controller 令牌失败：{e}"))?;
-            let candidate = bytes
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
+            let candidate = crate::config::hex_encode(&bytes);
             match fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)

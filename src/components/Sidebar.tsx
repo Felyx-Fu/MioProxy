@@ -1,5 +1,5 @@
 import { FileText, Gauge, Network, Radio, Search, Settings2, SlidersHorizontal, Workflow } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { useI18n } from "../i18n/I18nProvider";
 import type { MessageKey } from "../locales/en-US";
 
@@ -14,7 +14,7 @@ const primaryItems: Array<{ id: Page; labelKey: MessageKey; icon: typeof Gauge; 
   { id: "logs", labelKey: "nav.logs", icon: FileText, shortcut: "Ctrl+6" },
 ];
 
-export function Sidebar({ page, onChange }: { page: Page; onChange: (page: Page) => void }) {
+export const Sidebar = memo(function Sidebar({ page, onChange }: { page: Page; onChange: (page: Page) => void }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
   const primaryPage = primaryItems.some((item) => item.id === page) ? page : null;
@@ -70,4 +70,4 @@ export function Sidebar({ page, onChange }: { page: Page; onChange: (page: Page)
       </button>
     </aside>
   );
-}
+});

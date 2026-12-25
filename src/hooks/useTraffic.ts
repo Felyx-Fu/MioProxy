@@ -3,9 +3,20 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { TrafficSnapshot } from "../api/mihomo";
 import { trafficStore } from "../stores/trafficStore";
 
-export function useTraffic() {
-  const state = useSyncExternalStore(trafficStore.subscribe, trafficStore.getSnapshot, trafficStore.getSnapshot);
+/**
+ * Subscribe to traffic state only. Leaf components that display traffic use
+ * this so a snapshot update re-renders just them, not the App root.
+ */
+export function useTrafficState() {
+  return useSyncExternalStore(trafficStore.subscribe, trafficStore.getSnapshot, trafficStore.getSnapshot);
+}
 
+/**
+ * Owns the Tauri event listeners feeding the traffic store. Mount exactly
+ * once (App root); it does not subscribe, so traffic updates never
+ * re-render the component that mounts it.
+ */
+export function useTrafficFeed() {
   useEffect(() => {
     let active = true;
     let unlistenTraffic: (() => void) | undefined;
@@ -24,6 +35,9 @@ export function useTraffic() {
       unlistenStopped?.();
     };
   }, []);
+}
 
-  return state;
+export function useTraffic() {
+  useTrafficFeed();
+  return useTrafficState();
 }

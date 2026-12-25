@@ -76,15 +76,26 @@ function getStorage(): DelayTestSettingsStorage | null {
   }
 }
 
+// App re-reads settings on every render so saving takes effect without a
+// restart; cache by the raw stored string so unchanged settings skip the
+// JSON parse and keep a stable object identity between renders.
+let cachedRaw: string | null | undefined;
+let cachedSettings: DelayTestSettings = { url: "", timeoutMs: DEFAULT_DELAY_TIMEOUT_MS };
+
 export function loadDelayTestSettings(
   storage: DelayTestSettingsStorage | null = getStorage(),
 ): DelayTestSettings {
   if (!storage) return { url: "", timeoutMs: DEFAULT_DELAY_TIMEOUT_MS };
   try {
     const raw = storage.getItem(DELAY_TEST_SETTINGS_STORAGE_KEY);
-    if (!raw) return { url: "", timeoutMs: DEFAULT_DELAY_TIMEOUT_MS };
-    return normalizeDelayTestSettings(JSON.parse(raw) as unknown);
+    if (raw === cachedRaw) return cachedSettings;
+    cachedRaw = raw;
+    cachedSettings = raw
+      ? normalizeDelayTestSettings(JSON.parse(raw) as unknown)
+      : { url: "", timeoutMs: DEFAULT_DELAY_TIMEOUT_MS };
+    return cachedSettings;
   } catch {
+    cachedRaw = undefined;
     return { url: "", timeoutMs: DEFAULT_DELAY_TIMEOUT_MS };
   }
 }
@@ -96,7 +107,10 @@ export function saveDelayTestSettings(
   const normalized = normalizeDelayTestSettings(settings);
   if (storage) {
     try {
-      storage.setItem(DELAY_TEST_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+      const raw = JSON.stringify(normalized);
+      storage.setItem(DELAY_TEST_SETTINGS_STORAGE_KEY, raw);
+      cachedRaw = raw;
+      cachedSettings = normalized;
     } catch {
       // Latency testing remains usable when WebView storage is unavailable or full.
     }

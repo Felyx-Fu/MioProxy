@@ -7,10 +7,7 @@ import { Sidebar, type Page } from "./components/Sidebar";
 import { ToastHost, type ToastMessage, type ToastTone } from "./components/Feedback";
 import { PreviewTitleBar } from "./components/PreviewTitleBar";
 import { WindowTitleBar } from "./components/WindowTitleBar";
-import { RuntimeStatusBar } from "./components/RuntimeStatusBar";
-import { ConnectionsPage } from "./pages/ConnectionsPage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { LogsPage } from "./pages/LogsPage";
+import { ConnectionsLive, DashboardLive, LogsLive, RuntimeStatusBarLive } from "./components/LiveData";
 import { ProfilesPage } from "./pages/ProfilesPage";
 import { ProxiesPage } from "./pages/ProxiesPage";
 import { RulesPage } from "./pages/RulesPage";
@@ -18,9 +15,9 @@ import { DnsPage } from "./pages/DnsPage";
 import { OverridesPage } from "./pages/OverridesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TunPage } from "./pages/TunPage";
-import { useConnections } from "./hooks/useConnections";
-import { useTraffic } from "./hooks/useTraffic";
-import { useLogs } from "./hooks/useLogs";
+import { useConnectionsFeed } from "./hooks/useConnections";
+import { useTrafficFeed } from "./hooks/useTraffic";
+import { useLogsFeed } from "./hooks/useLogs";
 import { isNativeRuntime } from "./appearance/AppearanceProvider";
 import { useI18n } from "./i18n/I18nProvider";
 import { currentNodeDelayContext, loadDelayTestSettings, proxyDelayBusyKey, proxyDelayKey } from "./utils/latency";
@@ -95,9 +92,11 @@ export default function App({ initialState }: { initialState?: AppInitialState }
   const coreLifecycleGeneration = useRef(0);
   const coreLifecycleState = useRef<CoreState>("starting");
   const coreReady = coreState === "ready";
-  const traffic = useTraffic();
-  const connections = useConnections(coreReady);
-  const logs = useLogs();
+  // Feeds only: App does not subscribe to traffic/log/connection state, so
+  // live updates re-render just the leaf regions in components/LiveData.
+  useTrafficFeed();
+  useConnectionsFeed(coreReady);
+  useLogsFeed();
 
   const dismissToast = useCallback((id: number) => {
     setToasts((current) => current.filter((toast) => toast.id !== id));
@@ -927,7 +926,6 @@ export default function App({ initialState }: { initialState?: AppInitialState }
   }, []);
 
   const selectedProfile = profiles.find((profile) => profile.id === selectedProfileId) ?? null;
-  const connectionCount = connections.data ? connections.data.connections.length : null;
 
   function handleApplicationContextMenu(event: MouseEvent<HTMLDivElement>) {
     const target = event.target instanceof HTMLElement ? event.target : null;
@@ -947,9 +945,9 @@ export default function App({ initialState }: { initialState?: AppInitialState }
       <div className="app-shell">
         <Sidebar page={page} onChange={setPage} />
         <main className="content" id="main-content">
-          {page === "home" && <DashboardPage status={status} coreState={coreState} version={version} proxyStatus={proxyStatus} proxyState={proxyState} tunStatus={tunSnapshot} tunBusy={tunBusy} traffic={traffic.snapshot} connectionCount={connectionCount} currentNode={currentNode} delay={currentDelayKey ? delayByKey[currentDelayKey] ?? null : null} proxyPathState={proxyPathState} memory={connections.data?.memory ?? null} selectedProfile={selectedProfile} appliedProfileName={appliedProfileSession?.name ?? null} error={coreRecoveryError ?? error} tunError={tunError} onRequestProxyTransition={() => void requestSystemProxyTransition()} onRequestTunTransition={() => void requestTunTransition()} onNavigate={setPage} />}
-          {page === "connections" && <ConnectionsPage state={connections} onRefresh={connections.refresh} onClose={connections.closeConnection} onCloseAll={connections.closeAllConnections} />}
-          {page === "logs" && <LogsPage state={logs} />}
+          {page === "home" && <DashboardLive status={status} coreState={coreState} version={version} proxyStatus={proxyStatus} proxyState={proxyState} tunStatus={tunSnapshot} tunBusy={tunBusy} currentNode={currentNode} delay={currentDelayKey ? delayByKey[currentDelayKey] ?? null : null} proxyPathState={proxyPathState} selectedProfile={selectedProfile} appliedProfileName={appliedProfileSession?.name ?? null} error={coreRecoveryError ?? error} tunError={tunError} onRequestProxyTransition={() => void requestSystemProxyTransition()} onRequestTunTransition={() => void requestTunTransition()} onNavigate={setPage} />}
+          {page === "connections" && <ConnectionsLive />}
+          {page === "logs" && <LogsLive />}
           {page === "profiles" && <ProfilesPage profiles={profiles} selectedId={selectedProfileId} appliedId={appliedProfileSession?.id ?? null} busyId={profileBusyId} error={error} onSelect={setSelectedProfileId} onAdd={addProfile} onDownload={downloadProfile} onApply={applyProfile} onRemove={removeProfile} onNavigate={setPage} />}
           {page === "proxies" && <ProxiesPage data={proxies} mode={status?.mode ?? null} modeBusy={modeBusy} loading={proxyLoading} busyProxy={proxyBusy} delayByKey={delayByKey} delayStatusByKey={delayStatusByKey} profilesLoaded={profilesLoaded} profileCount={profiles.length} preferenceProfileId={appliedProfileSession?.id ?? selectedProfileId} onRefresh={() => void refreshProxies({ showLoading: true })} onModeChange={setCoreMode} onSelect={selectProxy} onDelay={testProxyDelay} />}
           {page === "rules" && <RulesPage running={coreReady} />}
@@ -958,7 +956,7 @@ export default function App({ initialState }: { initialState?: AppInitialState }
           {page === "tun" && <TunPage profileId={selectedProfileId} coreRunning={coreReady} systemProxyEnabled={Boolean(proxyStatus?.enabled)} snapshot={tunSnapshot} loading={tunBusy} error={tunError} onRequestTransition={() => void requestTunTransition()} onNavigate={setPage} />}
           {page === "settings" && <SettingsPage status={status} coreState={coreState} proxyStatus={proxyStatus} proxyState={proxyState} tunStatus={tunSnapshot} tunBusy={tunBusy} serviceConnection={serviceConnection} startup={startup} updatePreferences={updatePreferences} busy={settingsBusy} onRequestProxyTransition={() => void requestSystemProxyTransition()} onRequestTunTransition={() => void requestTunTransition()} onToggleStartup={toggleStartup} onToggleMinimized={toggleStartMinimized} onToggleUpdatePreference={toggleUpdatePreference} appUpdate={{ ...updateStatus, checking: updateChecking, downloading: updateDownloading, installing: updateInstalling, downloaded: updateDownloaded, progress: updateProgress, availableVersion: availableUpdate?.version ?? null, releaseNotes: availableUpdate?.body ?? null, error: updateError }} onCheckForUpdate={() => void checkForUpdate()} onInstallUpdate={() => void installUpdate()} coreUpdate={coreUpdate} coreUpdateBusy={coreUpdateBusy} onCheckCoreUpdate={() => void checkCoreUpdate()} onInstallCoreUpdate={() => void installCoreUpdate()} diagnosticBusy={diagnosticBusy} diagnosticPath={diagnosticPath} onGenerateDiagnosticBundle={() => void generateDiagnosticBundle()} onNavigate={setPage} />}
         </main>
-        <RuntimeStatusBar status={status} coreState={coreState} selectedProfileName={selectedProfile?.name ?? null} appliedProfileName={appliedProfileSession?.name ?? null} currentNode={currentNode} traffic={traffic.snapshot} connectionCount={connectionCount} proxyStatus={proxyStatus} proxyState={proxyState} tunStatus={tunSnapshot} onNavigate={setPage} />
+        <RuntimeStatusBarLive status={status} coreState={coreState} selectedProfileName={selectedProfile?.name ?? null} appliedProfileName={appliedProfileSession?.name ?? null} currentNode={currentNode} proxyStatus={proxyStatus} proxyState={proxyState} tunStatus={tunSnapshot} onNavigate={setPage} />
       </div>
       <ToastHost toasts={toasts} onDismiss={dismissToast} />
     </div>

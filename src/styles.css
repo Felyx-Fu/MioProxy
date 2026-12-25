@@ -247,6 +247,7 @@ span.statusbar-item { cursor: default; }
 .table-empty { min-height: 180px; display: grid; place-items: center; align-content: center; gap: 8px; padding: 24px; color: var(--muted); text-align: center; }
 .table-empty strong, .table-empty span { display: block; }
 .table-limit-note { padding: 6px 8px; color: var(--muted); background: var(--surface-subtle); border-top: 1px solid var(--border); font-size: 9px; }
+.table-limit-more { border: 0; padding: 0; color: var(--accent); background: none; font: inherit; cursor: pointer; text-decoration: underline; }
 .empty-card { min-height: 260px; display: grid; place-items: center; align-content: center; gap: 8px; padding: 28px; color: var(--muted); text-align: center; }
 .empty-card strong { color: var(--text); font-size: 12px; }
 .empty-card p { max-width: 500px; margin: 0; line-height: 18px; }

@@ -8,7 +8,7 @@ use reqwest::Client;
 use serde_yaml::Value;
 use sha2::{Digest, Sha256};
 
-use crate::config::{read_binary_file_at, remove_file, write_atomic};
+use crate::config::{hex_encode, read_binary_file_at, remove_file, write_atomic};
 
 const GEOSITE_FILE: &str = "GeoSite.dat";
 const GEOIP_FILE: &str = "GeoIP.dat";
@@ -287,12 +287,7 @@ fn uuid_suffix() -> String {
     if getrandom::fill(&mut bytes).is_err() {
         return "fallback".to_string();
     }
-    let mut suffix = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(suffix, "{byte:02x}");
-    }
-    suffix
+    hex_encode(&bytes)
 }
 
 pub(crate) async fn ensure_for_candidate(

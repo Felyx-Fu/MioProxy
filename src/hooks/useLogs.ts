@@ -8,9 +8,25 @@ export type { LogEntry, LogLevel } from "../stores/logStore";
 // re-render of subscribers) per flush window instead of one per entry.
 const FLUSH_INTERVAL_MS = 200;
 
-export function useLogs() {
+/**
+ * Subscribe to log state only, so log bursts re-render just the logs page
+ * instead of the App root.
+ */
+export function useLogsState() {
   const state = useSyncExternalStore(logStore.subscribe, logStore.getSnapshot, logStore.getSnapshot);
+  return {
+    ...state,
+    clear: logStore.clear,
+    setPaused: logStore.setPaused,
+  };
+}
 
+/**
+ * Owns the Tauri event listener feeding the log store. Mount exactly once
+ * (App root); mounting it in more than one place would duplicate entries.
+ * It does not subscribe, so log updates never re-render its host.
+ */
+export function useLogsFeed() {
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | undefined;
@@ -43,10 +59,9 @@ export function useLogs() {
       flush();
     };
   }, []);
+}
 
-  return {
-    ...state,
-    clear: logStore.clear,
-    setPaused: logStore.setPaused,
-  };
+export function useLogs() {
+  useLogsFeed();
+  return useLogsState();
 }
