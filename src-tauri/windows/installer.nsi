@@ -90,10 +90,7 @@ Var MioProxyExistingInvalid
 Var MioProxyExistingVersion
 Var MioProxyExistingInstallPath
 Var MioProxyExistingRegistryRoot
-<<<<<<< HEAD
-=======
 Var MioProxyLegacyInstallPath
->>>>>>> a131c10b1e6f0d0a927fe847504073c7eec134b7
 Var MioProxyVersionComparison
 Var MioProxyDowngradeConfirmed
 Var MioProxyModeTitle
@@ -369,10 +366,7 @@ Function MioProxyDetectExistingInstall
   StrCpy $MioProxyExistingVersion ""
   StrCpy $MioProxyExistingInstallPath ""
   StrCpy $MioProxyExistingRegistryRoot ""
-<<<<<<< HEAD
-=======
   StrCpy $MioProxyLegacyInstallPath ""
->>>>>>> a131c10b1e6f0d0a927fe847504073c7eec134b7
   StrCpy $MioProxyVersionComparison 99
   !if "${INSTALLMODE}" == "perMachine"
     ${If} ${RunningX64}
@@ -420,8 +414,6 @@ Function MioProxySetInstallPresentation
   ${EndIf}
 FunctionEnd
 
-<<<<<<< HEAD
-=======
 Function MioProxySetDefaultInstallPath
   !if "${INSTALLMODE}" == "perMachine"
     ${If} ${RunningX64}
@@ -440,7 +432,6 @@ Function MioProxySetDefaultInstallPath
   !endif
 FunctionEnd
 
->>>>>>> a131c10b1e6f0d0a927fe847504073c7eec134b7
 Function MioProxyInstallModePage
   ${If} $PassiveMode == 1
     Abort
@@ -518,8 +509,6 @@ Function SkipDirectoryIfExisting
   ${EndIf}
 FunctionEnd
 
-<<<<<<< HEAD
-=======
 Function MioProxyRemoveLegacyInstall
   ${If} $MioProxyLegacyInstallPath == ""
     Return
@@ -546,7 +535,6 @@ Function MioProxyRemoveLegacyInstall
   RMDir "$MioProxyLegacyInstallPath"
 FunctionEnd
 
->>>>>>> a131c10b1e6f0d0a927fe847504073c7eec134b7
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
@@ -575,27 +563,6 @@ Function .onInit
   ${EndIf}
 
   ${If} $MioProxyExistingDetected == 1
-<<<<<<< HEAD
-    StrCpy $INSTDIR $MioProxyExistingInstallPath
-  ${ElseIf} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
-    ; Set default install location
-    !if "${INSTALLMODE}" == "perMachine"
-      ${If} ${RunningX64}
-        !if "${ARCH}" == "x64"
-          StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
-        !else if "${ARCH}" == "arm64"
-          StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
-        !else
-          StrCpy $INSTDIR "$PROGRAMFILES\${PRODUCTNAME}"
-        !endif
-      ${Else}
-        StrCpy $INSTDIR "$PROGRAMFILES\${PRODUCTNAME}"
-      ${EndIf}
-    !else if "${INSTALLMODE}" == "currentUser"
-      StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
-    !endif
-
-=======
     !if "${INSTALLMODE}" == "perMachine"
       ${If} $MioProxyExistingRegistryRoot == "HKCU"
         StrCpy $MioProxyLegacyInstallPath $MioProxyExistingInstallPath
@@ -609,7 +576,6 @@ Function .onInit
   ${ElseIf} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
     ; Set default install location
     Call MioProxySetDefaultInstallPath
->>>>>>> a131c10b1e6f0d0a927fe847504073c7eec134b7
     Call RestorePreviousInstallLocation
   ${EndIf}
 
@@ -829,8 +795,6 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
-<<<<<<< HEAD
-=======
   ; A per-machine install supersedes a validated per-user installation only
   ; after the new Service and application files have been installed.
   Call MioProxyRemoveLegacyInstall
@@ -842,7 +806,6 @@ Section Install
     ${EndIf}
   !endif
 
->>>>>>> a131c10b1e6f0d0a927fe847504073c7eec134b7
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
