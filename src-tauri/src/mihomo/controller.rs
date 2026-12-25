@@ -32,7 +32,10 @@ const CONTROLLER_PORT: u16 = 19090;
 const CONTROLLER_SECRET_FILE: &str = "controller-secret";
 const DEFAULT_DELAY_URL: &str = "https://www.gstatic.com/generate_204";
 const DELAY_TIMEOUT_MS: u64 = 5_000;
-const DELAY_OUTER_TIMEOUT_SECS: u64 = 7;
+const DELAY_TIMEOUT_MIN_MS: u64 = 1_000;
+const DELAY_TIMEOUT_MAX_MS: u64 = 10_000;
+// The Controller request must outlive Mihomo's own delay timeout.
+const DELAY_OUTER_TIMEOUT_BUFFER_MS: u64 = 2_000;
 static CONTROLLER_SECRET: OnceLock<String> = OnceLock::new();
 // Keep fallback-core startup and termination recovery in one lifecycle critical
 // section. In particular, `child` must not be cleared until TUN rollback is done.
@@ -96,6 +99,8 @@ pub struct ProxyDelayRequest {
     pub provider: Option<String>,
     #[serde(default)]
     pub test_url: Option<String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub expected_status: Option<String>,
     #[serde(default)]
@@ -548,6 +553,12 @@ fn effective_delay_url(url: Option<&str>) -> String {
         .to_string()
 }
 
+fn effective_delay_timeout_ms(timeout_ms: Option<u64>) -> u64 {
+    timeout_ms
+        .unwrap_or(DELAY_TIMEOUT_MS)
+        .clamp(DELAY_TIMEOUT_MIN_MS, DELAY_TIMEOUT_MAX_MS)
+}
+
 fn delay_request_path(request: &ProxyDelayRequest) -> Result<String, String> {
     if request.group.trim().is_empty() {
         return Err("延迟测试请求缺少代理组上下文".to_string());
@@ -576,8 +587,9 @@ fn delay_request_path(request: &ProxyDelayRequest) -> Result<String, String> {
         .unwrap_or_else(|| format!("/proxies/{proxy}/delay"));
 
     let test_url = effective_delay_url(request.test_url.as_deref());
+    let timeout_ms = effective_delay_timeout_ms(request.timeout_ms);
     let mut path = format!(
-        "{endpoint}?url={}&timeout={DELAY_TIMEOUT_MS}",
+        "{endpoint}?url={}&timeout={timeout_ms}",
         encode_path_segment(&test_url),
     );
     if let Some(expected_status) = request
@@ -1844,7 +1856,9 @@ pub async fn mihomo_set_mode(app: AppHandle, mode: String) -> Result<CoreStatus,
 #[tauri::command]
 pub async fn mihomo_proxy_delay(request: ProxyDelayRequest) -> Result<Value, String> {
     let path = delay_request_path(&request)?;
-    api_get_with_timeout(&path, Duration::from_secs(DELAY_OUTER_TIMEOUT_SECS)).await
+    let outer_timeout_ms =
+        effective_delay_timeout_ms(request.timeout_ms) + DELAY_OUTER_TIMEOUT_BUFFER_MS;
+    api_get_with_timeout(&path, Duration::from_millis(outer_timeout_ms)).await
 }
 
 #[cfg(test)]
@@ -1853,13 +1867,15 @@ mod tests {
         add_strategy_group_order_metadata, all_ready_signals, api_get_with_timeout_at,
         api_get_with_timeout_classified_at, classify_user_state,
         controller_failure_kind_for_status, controller_failure_readiness,
-        controller_listener_conflict, delay_request_path, effective_delay_url, encode_path_segment,
+        controller_listener_conflict, delay_request_path, effective_delay_timeout_ms,
+        effective_delay_url, encode_path_segment,
         expected_status_string, gui_status_is_authoritative, is_actual_proxy_provider,
         listener_readiness, merge_runtime_proxy_group_context,
         merge_runtime_proxy_group_context_from_config, normalize_mode, required_listener_ready,
         runtime_proxy_member_context, selected_node_from_snapshot, strategy_group_order,
         ControllerFailureKind, CoreReadiness, CoreStatus, CoreUserState, ProxyDelayRequest,
-        ProxyEntryKind, RuntimeProxyGroupConfig, DEFAULT_DELAY_URL, DELAY_OUTER_TIMEOUT_SECS,
+        ProxyEntryKind, RuntimeProxyGroupConfig, DEFAULT_DELAY_URL,
+        DELAY_OUTER_TIMEOUT_BUFFER_MS, DELAY_TIMEOUT_MAX_MS, DELAY_TIMEOUT_MIN_MS,
         DELAY_TIMEOUT_MS,
     };
     use crate::config::{ListenerOwner, TcpListenerDiagnostic};
@@ -1897,6 +1913,7 @@ mod tests {
             proxy: proxy.to_string(),
             provider: provider.map(ToOwned::to_owned),
             test_url: test_url.map(ToOwned::to_owned),
+            timeout_ms: None,
             expected_status: None,
             kind,
         }
@@ -2292,6 +2309,52 @@ mod tests {
             effective_delay_url(Some(" https://delay.example.test/204 ")),
             "https://delay.example.test/204"
         );
+    }
+
+    #[test]
+    fn delay_timeout_defaults_and_clamps_to_supported_range() {
+        assert_eq!(effective_delay_timeout_ms(None), DELAY_TIMEOUT_MS);
+        assert_eq!(effective_delay_timeout_ms(Some(0)), DELAY_TIMEOUT_MIN_MS);
+        assert_eq!(effective_delay_timeout_ms(Some(999)), DELAY_TIMEOUT_MIN_MS);
+        assert_eq!(effective_delay_timeout_ms(Some(3_500)), 3_500);
+        assert_eq!(
+            effective_delay_timeout_ms(Some(u64::MAX)),
+            DELAY_TIMEOUT_MAX_MS
+        );
+
+        for (timeout_ms, expected) in [
+            (Some(10), "timeout=1000"),
+            (Some(8_000), "timeout=8000"),
+            (Some(60_000), "timeout=10000"),
+        ] {
+            let mut request = delay_request("node", None, None, Some(ProxyEntryKind::Ordinary));
+            request.timeout_ms = timeout_ms;
+            let path = delay_request_path(&request).expect("delay path with timeout");
+            assert!(path.contains(expected), "{path}");
+        }
+    }
+
+    #[test]
+    fn delay_request_accepts_camel_case_timeout_ms() {
+        let request: ProxyDelayRequest = serde_json::from_value(serde_json::json!({
+            "group": "PROXY",
+            "proxy": "node",
+            "testUrl": "https://delay.example.test/204",
+            "timeoutMs": 2500,
+            "kind": "ordinary"
+        }))
+        .expect("camelCase delay request");
+        assert_eq!(request.timeout_ms, Some(2_500));
+        assert!(delay_request_path(&request)
+            .expect("delay path")
+            .contains("timeout=2500"));
+
+        let legacy: ProxyDelayRequest = serde_json::from_value(serde_json::json!({
+            "group": "PROXY",
+            "proxy": "node"
+        }))
+        .expect("delay request without timeout");
+        assert_eq!(legacy.timeout_ms, None);
     }
 
     #[test]
@@ -2938,7 +3001,12 @@ proxy-groups:
 
     #[test]
     fn controller_timeout_is_above_mihomo_delay_timeout() {
-        assert!(std::hint::black_box(DELAY_OUTER_TIMEOUT_SECS) * 1_000 > DELAY_TIMEOUT_MS);
+        assert!(DELAY_OUTER_TIMEOUT_BUFFER_MS > 0);
+        assert!(
+            effective_delay_timeout_ms(Some(DELAY_TIMEOUT_MAX_MS))
+                + DELAY_OUTER_TIMEOUT_BUFFER_MS
+                > DELAY_TIMEOUT_MAX_MS
+        );
     }
 
     #[tokio::test]

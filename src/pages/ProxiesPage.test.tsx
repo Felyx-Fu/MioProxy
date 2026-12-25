@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CoreMode, ProxiesResponse } from "../api/mihomo";
 import { I18nProvider } from "../i18n/I18nProvider";
 import { proxyDelayKey } from "../utils/latency";
@@ -141,6 +141,9 @@ function filterChipLabels(filters: HTMLElement) {
 }
 
 describe("ProxiesPage strategy center", () => {
+  // Favorites and group/region order persist to localStorage per profile;
+  // clear it so one test's customization cannot leak into the next.
+  beforeEach(() => window.localStorage.clear());
   afterEach(() => cleanup());
 
   it.each([null, { proxies: {} }])("does not invent groups, nodes or region filters without profiles and runtime data (%j)", (pageData) => {

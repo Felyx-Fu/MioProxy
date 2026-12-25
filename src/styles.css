@@ -590,6 +590,13 @@ span.statusbar-item { cursor: default; }
 .settings-page .setting-control-operation .setting-toggle { min-width: 78px; border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong)); color: var(--accent); background: var(--surface); }
 .settings-page .setting-control-operation .setting-toggle:hover { border-color: var(--accent); background: var(--accent-soft); }
 .settings-page .setting-control-select select { min-width: 112px; height: 32px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 0 8px; color: var(--text); background: var(--surface); }
+.settings-page .delay-test-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.settings-page .delay-test-controls input { height: 32px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 0 8px; color: var(--text); background: var(--surface); font-size: 10px; }
+.settings-page .delay-test-url { width: min(280px, 44vw); }
+.settings-page .delay-test-timeout { width: 84px; }
+.settings-page .delay-test-message { flex-basis: 100%; text-align: right; font-size: 9px; font-weight: 600; }
+.settings-page .delay-test-message.tone-error { color: var(--danger); }
+.settings-page .delay-test-message.tone-success { color: var(--success); }
 .settings-page .settings-dependent-row .setting-control-toggle .setting-toggle:disabled { border-style: dashed; color: var(--muted); background: transparent; opacity: .76; }
 .settings-page .setting-row[data-setting-state="external"] .setting-control-toggle .setting-toggle:disabled { border-color: color-mix(in srgb, var(--warning) 44%, var(--border)); color: var(--warning); background: var(--warning-soft); opacity: .84; }
 .settings-page .settings-update-preference-row { background: var(--surface-subtle); }

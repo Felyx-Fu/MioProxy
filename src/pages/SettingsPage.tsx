@@ -1,10 +1,11 @@
-import { Download, FileDown, FolderCog, Info, LockKeyhole, Monitor, Network, Power, Rocket, Route, Search, ShieldCheck, SlidersHorizontal } from "lucide-react";
+import { Download, FileDown, FolderCog, Gauge, Info, LockKeyhole, Monitor, Network, Power, Rocket, Route, Search, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import { ReactNode, useMemo, useState } from "react";
 import type { CoreState, CoreStatus, CoreUpdateStatus, ProxyState, ServiceConnectionStatus, StartupSettings, SystemProxyStatus, TunStatusSnapshot, UpdatePreferences, UpdateStatus } from "../api/mihomo";
 import { useAppearance, type ThemePreference } from "../appearance/AppearanceProvider";
 import { useI18n } from "../i18n/I18nProvider";
 import type { MessageKey } from "../locales/en-US";
 import type { Page } from "../components/Sidebar";
+import { DELAY_TIMEOUT_MAX_MS, DELAY_TIMEOUT_MIN_MS, clampDelayTimeoutMs, isValidDelayTestUrl, loadDelayTestSettings, saveDelayTestSettings } from "../utils/latency";
 
 type AppUpdateState = UpdateStatus & {
   checking: boolean;
@@ -134,6 +135,21 @@ export function SettingsPage(props: SettingsPageProps) {
   const { themePreference, setThemePreference, useWindowsMaterial, setUseWindowsMaterial, materialStatus } = useAppearance();
   const [category, setCategory] = useState<Category>("general");
   const [query, setQuery] = useState("");
+  const [delayTestUrl, setDelayTestUrl] = useState(() => loadDelayTestSettings().url);
+  const [delayTestTimeout, setDelayTestTimeout] = useState(() => String(loadDelayTestSettings().timeoutMs));
+  const [delayTestMessage, setDelayTestMessage] = useState<"saved" | "invalidUrl" | null>(null);
+
+  const saveDelayTest = () => {
+    const url = delayTestUrl.trim();
+    if (url && !isValidDelayTestUrl(url)) {
+      setDelayTestMessage("invalidUrl");
+      return;
+    }
+    const saved = saveDelayTestSettings({ url, timeoutMs: clampDelayTimeoutMs(Number(delayTestTimeout)) });
+    setDelayTestUrl(saved.url);
+    setDelayTestTimeout(String(saved.timeoutMs));
+    setDelayTestMessage("saved");
+  };
   const searching = Boolean(query.trim());
   const proxyExternal = Boolean(proxyStatus?.owner === "external" || proxyStatus?.actualState === "externalEndpoint" || proxyStatus?.externalDetected);
   const tunExternal = Boolean(tunStatus?.owner === "external" || tunStatus?.actualState === "externalTun" || tunStatus?.externalDetected);
@@ -157,6 +173,7 @@ export function SettingsPage(props: SettingsPageProps) {
       { search: "system proxy windows network 系统代理", node: <SettingRow key="proxy" icon={<Power size={16} />} className="settings-network-row settings-proxy-row" state={!proxyStatus ? "checking" : proxyExternal ? "external" : proxyState === "enabling" || proxyState === "disabling" ? "transitioning" : proxyStatus.enabled ? "on" : "off"} title={t("settings.network.proxy.title")} description={proxyExternal ? t("settings.network.proxy.externalDescription") : t("settings.network.proxy.description")} value={!proxyStatus ? t("common.checking") : proxyExternal ? t("settings.network.proxy.externalOwner") : proxyStatus.enabled ? t("settings.network.proxy.onValue", { port: proxyStatus.mixedPort }) : t("common.off")} valueTone={!proxyStatus || proxyExternal || proxyState === "enabling" || proxyState === "disabling" ? "warning" : proxyStatus.enabled ? "success" : "muted"} controlKind="toggle" control={<button className="setting-toggle" type="button" onClick={onRequestProxyTransition} disabled={coreState !== "ready" || busy || proxyExternal}>{proxyState === "enabling" || proxyState === "disabling" ? t("common.working") : proxyExternal ? t("common.external") : proxyStatus?.enabled ? t("settings.action.turnOff") : t("settings.action.turnOn")}</button>} /> },
       { search: "tun transparent route network 透明代理", node: <SettingRow key="tun" icon={<Route size={16} />} className="settings-network-row settings-tun-row" state={!tunStatus ? "checking" : tunExternal || tunStatus.projection === "external" ? "external" : tunStatus.projection} title={t("settings.network.tun.title")} description={tunExternal ? t("settings.network.tun.externalDescription") : tunStatus?.projection === "waitingForService" ? t("settings.service.reconnectingWarning") : tunStatus?.projection === "recovering" ? t("settings.network.tun.recoveryPending") : t("settings.network.tun.description")} value={!tunStatus ? t("common.checking") : tunExternal || tunStatus.projection === "external" ? t("common.external") : tunStatus.projection === "on" ? t("common.on") : tunStatus.projection === "off" ? t("common.off") : tunStatus.projection === "error" ? t("common.error") : tunStatus.projection === "recovering" ? t("settings.network.tun.recoveryPending") : tunStatus.projection === "waitingForService" ? t("settings.service.reconnecting") : t("settings.network.tun.transitioning")} valueTone={!tunStatus || tunExternal || tunStatus.projection === "external" || tunStatus.projection === "recovering" || tunStatus.projection === "waitingForService" || tunStatus.projection === "enabling" || tunStatus.projection === "disabling" ? "warning" : tunStatus.projection === "on" ? "success" : tunStatus.projection === "error" ? "error" : "muted"} controlKind="toggle" control={<button className="setting-toggle" type="button" onClick={onRequestTunTransition} disabled={tunBusy || tunExternal || tunStatus?.projection === "waitingForService" || tunStatus?.projection === "recovering" || tunStatus?.projection === "enabling" || tunStatus?.projection === "disabling" || (!tunWillDisable && coreState !== "ready")}>{tunBusy ? t("common.working") : tunExternal ? t("common.external") : tunWillDisable ? t("settings.action.turnOff") : t("settings.action.turnOn")}</button>} /> },
       { search: "dns nameserver network", node: <SettingRow key="dns" icon={<Network size={16} />} className="settings-network-row settings-navigation-row" title={t("settings.network.dns.title")} description={t("settings.network.dns.description")} controlKind="navigation" control={<button className="setting-toggle" type="button" onClick={() => onNavigate("dns")}>{t("settings.action.openDns")}</button>} /> },
+      { search: "latency delay test url timeout ping 延迟测试 超时", node: <SettingRow key="delay-test" icon={<Gauge size={16} />} className="settings-network-row settings-delay-test-row" title={t("settings.network.delayTest.title")} description={t("settings.network.delayTest.description")} controlKind="operation" control={<div className="delay-test-controls"><input className="delay-test-url" type="url" value={delayTestUrl} onChange={(event) => { setDelayTestUrl(event.target.value); setDelayTestMessage(null); }} placeholder={t("settings.network.delayTest.urlPlaceholder")} aria-label={t("settings.network.delayTest.urlLabel")} aria-invalid={delayTestMessage === "invalidUrl"} /><input className="delay-test-timeout" type="number" min={DELAY_TIMEOUT_MIN_MS} max={DELAY_TIMEOUT_MAX_MS} step={500} value={delayTestTimeout} onChange={(event) => { setDelayTestTimeout(event.target.value); setDelayTestMessage(null); }} aria-label={t("settings.network.delayTest.timeoutLabel")} /><button className="setting-toggle" type="button" onClick={saveDelayTest}>{t("settings.network.delayTest.save")}</button>{delayTestMessage && <span className={`delay-test-message tone-${delayTestMessage === "invalidUrl" ? "error" : "success"}`} role={delayTestMessage === "invalidUrl" ? "alert" : "status"}>{t(delayTestMessage === "invalidUrl" ? "settings.network.delayTest.invalidUrl" : "settings.network.delayTest.saved")}</span>}</div>} /> },
     ],
     core: [
       { search: "core mihomo state controller", node: <SettingRow key="core-state" icon={<ShieldCheck size={16} />} className="settings-core-state-row" state={!status ? "checking" : coreState} title={t("settings.core.mihomo.title")} description={t("settings.core.mihomo.description")} value={!status ? t("common.checking") : `${coreLabel(coreState)}${status.mode ? ` · ${status.mode}` : ""}`} valueTone={!status ? "warning" : CORE_STATE_TONES[coreState]} /> },
@@ -182,7 +199,7 @@ export function SettingsPage(props: SettingsPageProps) {
       { search: "about mioproxy version", node: <SettingRow key="about-app" icon={<Info size={16} />} className="settings-about-row" title="MioProxy" description={t("settings.about.app.description")} value={t("settings.about.version", { version: appUpdate.currentVersion })} /> },
       { search: "service ipc background version", node: <SettingRow key="about-service" icon={<ShieldCheck size={16} />} className="settings-about-row" state={!serviceConnection ? "checking" : serviceConnection.versionMismatch ? "mismatch" : serviceConnection.state} title={t("settings.about.service.title")} description={t("settings.about.service.description")} value={serviceLabel(serviceConnection)} valueTone={serviceTone(serviceConnection)} /> },
     ],
-  }), [appUpdate, busy, coreState, coreUpdate, diagnosticBusy, diagnosticPath, languagePreference, materialStatus, onCheckCoreUpdate, onCheckForUpdate, onGenerateDiagnosticBundle, onInstallCoreUpdate, onInstallUpdate, onNavigate, onRequestProxyTransition, onRequestTunTransition, onToggleMinimized, onToggleStartup, onToggleUpdatePreference, proxyExternal, proxyState, proxyStatus, serviceConnection, setLanguagePreference, setThemePreference, setUseWindowsMaterial, startup, status, t, themePreference, tunBusy, tunExternal, tunStatus, tunWillDisable, updatePreferences, useWindowsMaterial]);
+  }), [appUpdate, busy, coreState, coreUpdate, delayTestMessage, delayTestTimeout, delayTestUrl, diagnosticBusy, diagnosticPath, languagePreference, materialStatus, onCheckCoreUpdate, onCheckForUpdate, onGenerateDiagnosticBundle, onInstallCoreUpdate, onInstallUpdate, onNavigate, onRequestProxyTransition, onRequestTunTransition, onToggleMinimized, onToggleStartup, onToggleUpdatePreference, proxyExternal, proxyState, proxyStatus, serviceConnection, setLanguagePreference, setThemePreference, setUseWindowsMaterial, startup, status, t, themePreference, tunBusy, tunExternal, tunStatus, tunWillDisable, updatePreferences, useWindowsMaterial]);
 
   const normalizedQuery = query.trim().toLowerCase();
   const sections = searching
