@@ -5,6 +5,8 @@ release live in [`docs/releases/`](docs/releases/).
 
 ## Unreleased
 
+## v1.0.5 — Performance & More Subscription Protocols (2026-12-25)
+
 - Subscription URI import now also supports Shadowsocks (SIP002 and legacy
   base64, obfs/v2ray-plugin), Trojan, VMess (base64 JSON and URI form),
   AnyTLS, SOCKS5, HTTP(S), Hysteria v1, WireGuard, and Snell links, in
@@ -12,6 +14,11 @@ release live in [`docs/releases/`](docs/releases/).
 - Performance: live-data re-renders are scoped to leaf regions, log updates
   are batched, polling pauses while the window is hidden, and long
   log/connection lists load incrementally.
+- Fixed blank connection-page IP fields, stricter log redaction, and
+  autostart detection.
+- Frontend tests 100 → 138, Rust tests about 200 → about 252.
+
+See [`docs/releases/v1.0.5.md`](docs/releases/v1.0.5.md).
 
 ## v1.0.4 — Configurable Latency Testing & Maintenance (2026-12-25)
 
