@@ -284,7 +284,7 @@ pub(crate) async fn recover_after_startup(app: AppHandle) -> StartupRuntimeDispo
     let checkpoint = match checkpoint_for_app(&app) {
         Ok(checkpoint) => checkpoint,
         Err(error) => {
-            eprintln!("读取更新恢复检查点失败：{error}");
+            crate::diagnostics::error("update", format!("读取更新恢复检查点失败：{error}"));
             return StartupRuntimeDisposition::Continue;
         }
     };
@@ -306,15 +306,21 @@ pub(crate) async fn recover_after_startup(app: AppHandle) -> StartupRuntimeDispo
                 match checkpoint_path(&app) {
                     Ok(path) => {
                         if let Err(error) = clear_checkpoint_at(&path) {
-                            eprintln!("更新成功后删除检查点失败：{error}");
+                            crate::diagnostics::warn(
+                                "update",
+                                format!("更新成功后删除检查点失败：{error}"),
+                            );
                         }
                     }
-                    Err(error) => eprintln!("更新成功后无法定位检查点：{error}"),
+                    Err(error) => crate::diagnostics::warn(
+                        "update",
+                        format!("更新成功后无法定位检查点：{error}"),
+                    ),
                 }
             }
         }
         Err(error) => {
-            eprintln!("更新启动恢复失败：{error}");
+            crate::diagnostics::error("update", format!("更新启动恢复失败：{error}"));
             let _ = mark_failed(&app, &error);
         }
     }
@@ -624,7 +630,10 @@ pub(crate) async fn update_check<R: Runtime>(
         .installer_arg(UPDATER_INSTALLER_ARG)
         .on_before_exit(move || {
             if let Err(error) = before_updater_exit(&hook_app) {
-                eprintln!("更新安装器退出前安全检查失败：{error}");
+                crate::diagnostics::error(
+                    "update",
+                    format!("更新安装器退出前安全检查失败：{error}"),
+                );
                 let _ = mark_failed(&hook_app, &error);
                 std::process::exit(1);
             }

@@ -143,13 +143,19 @@ fn load_totals(app: &AppHandle) -> StoredTotals {
         Ok(Some(content)) => match serde_json::from_str::<StoredTotals>(&content) {
             Ok(totals) => Some(totals),
             Err(error) => {
-                eprintln!("每日流量统计文件损坏，保留原文件并从零开始：{error}");
+                crate::diagnostics::warn(
+                    "traffic",
+                    format!("每日流量统计文件损坏，保留原文件并从零开始：{error}"),
+                );
                 None
             }
         },
         Ok(None) => None,
         Err(error) => {
-            eprintln!("读取每日流量统计失败，保留原文件并从零开始：{error}");
+            crate::diagnostics::warn(
+                "traffic",
+                format!("读取每日流量统计失败，保留原文件并从零开始：{error}"),
+            );
             None
         }
     };
@@ -259,7 +265,10 @@ async fn run(app: AppHandle) {
                     prune_history(&mut history, timestamp);
                     if last_save.elapsed() >= Duration::from_secs(10) {
                         if let Err(error) = save_totals(&app, &totals) {
-                            eprintln!("保存每日流量统计失败：{error}");
+                            crate::diagnostics::warn(
+                                "traffic",
+                                format!("保存每日流量统计失败：{error}"),
+                            );
                         }
                         last_save = Instant::now();
                     }
@@ -274,7 +283,7 @@ async fn run(app: AppHandle) {
                     let _ = app.emit(EVENT, snapshot);
                 }
                 if let Err(error) = save_totals(&app, &totals) {
-                    eprintln!("保存每日流量统计失败：{error}");
+                    crate::diagnostics::warn("traffic", format!("保存每日流量统计失败：{error}"));
                 }
             }
             Err(_) => tokio::time::sleep(RETRY_DELAY).await,

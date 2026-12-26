@@ -1176,21 +1176,27 @@ pub async fn profile_download(app: AppHandle, id: String) -> Result<Profile, Str
         Err(error) => {
             if let Err(cleanup_error) = remove_profile_file(&data_dir, &path.display().to_string())
             {
-                eprintln!("清理未提交 Profile 文件失败：{cleanup_error}");
+                crate::diagnostics::warn(
+                    "profile",
+                    format!("清理未提交 Profile 文件失败：{cleanup_error}"),
+                );
             }
             return Err(error);
         }
     };
     if let Err(error) = write_profiles(&app, &profiles) {
         if let Err(cleanup_error) = remove_profile_file(&data_dir, &path.display().to_string()) {
-            eprintln!("清理未提交 Profile 文件失败：{cleanup_error}");
+            crate::diagnostics::warn(
+                "profile",
+                format!("清理未提交 Profile 文件失败：{cleanup_error}"),
+            );
         }
         return Err(error);
     }
     if let Some(previous_path) = previous_path {
         if previous_path != path.display().to_string() {
             if let Err(error) = remove_profile_file(&data_dir, &previous_path) {
-                eprintln!("清理旧 Profile 文件失败：{error}");
+                crate::diagnostics::warn("profile", format!("清理旧 Profile 文件失败：{error}"));
             }
         }
     }
@@ -1231,7 +1237,7 @@ pub async fn profile_remove(app: AppHandle, id: String) -> Result<(), String> {
     }
     if let Some(path) = previous_path {
         if let Err(error) = remove_profile_file(&data_dir, &path) {
-            eprintln!("清理已删除 Profile 文件失败：{error}");
+            crate::diagnostics::warn("profile", format!("清理已删除 Profile 文件失败：{error}"));
         }
     }
     crate::diagnostics::record_event(&app, "info", "profile", "Profile removed");

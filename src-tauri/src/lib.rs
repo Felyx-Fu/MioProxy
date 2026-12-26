@@ -87,6 +87,7 @@ pub fn run() {
         .manage(tun::TunState::default())
         .manage(tray::TrayState::default())
         .setup(|app| {
+            diagnostics::init(app.handle());
             diagnostics::record_event(app.handle(), "info", "gui", "GUI startup");
             update::register_app_handle(app.handle());
             let data_dir = app.path().app_data_dir().map_err(|error| {
@@ -97,16 +98,19 @@ pub fn run() {
                 {
                     *migration_error = Some(error.clone());
                 }
-                eprintln!("配置迁移检查失败：{error}");
-                diagnostics::record_event(app.handle(), "error", "migration", error);
+                diagnostics::error("migration", format!("配置迁移检查失败：{error}"));
             }
             mihomo::initialize_secret(&data_dir).map_err(|error| {
                 Box::new(std::io::Error::other(error)) as Box<dyn std::error::Error>
             })?;
             match update::recover_checkpoint(app.handle()) {
-                Ok(Some(message)) => eprintln!("更新恢复提示：{message}"),
+                Ok(Some(message)) => {
+                    diagnostics::info("update", format!("更新恢复提示：{message}"))
+                }
                 Ok(None) => {}
-                Err(error) => eprintln!("读取更新恢复检查点失败：{error}"),
+                Err(error) => {
+                    diagnostics::error("update", format!("读取更新恢复检查点失败：{error}"))
+                }
             }
             if !native_ui_qa_mode() {
                 startup::apply_start_minimized(app.handle());
@@ -125,7 +129,7 @@ pub fn run() {
                 tun::recover_after_startup(recovery_app.clone()).await;
                 let startup_disposition = update::recover_after_startup(recovery_app.clone()).await;
                 if let Err(error) = system_proxy::recover_stale_state(&recovery_app).await {
-                    eprintln!("恢复系统代理状态失败：{error}");
+                    diagnostics::error("system-proxy", format!("恢复系统代理状态失败：{error}"));
                 }
                 if startup_disposition
                     == update::StartupRuntimeDisposition::SuppressAutomaticRuntimeStart
@@ -257,7 +261,7 @@ pub fn run() {
                 });
                 if !errors.is_empty() {
                     lifecycle.exiting.store(false, Ordering::SeqCst);
-                    eprintln!("退出前清理未完成：{}", errors.join("；"));
+                    diagnostics::error("gui", format!("退出前清理未完成：{}", errors.join("；")));
                     api.prevent_exit();
                 }
             }

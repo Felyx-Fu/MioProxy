@@ -2186,7 +2186,10 @@ mod windows_impl {
             crate::core_update::recover_orphaned_backup(&mihomo_path)?;
             let _ = ensure_token(&data_dir)?;
             let desired_core_running = read_desired_core_state(&data_dir).unwrap_or_else(|error| {
-                eprintln!("读取 Service Mihomo 期望状态失败：{error}");
+                crate::diagnostics::warn(
+                    "service",
+                    format!("读取 Service Mihomo 期望状态失败：{error}"),
+                );
                 false
             });
             let now = recovery_now();
@@ -2196,17 +2199,26 @@ mod windows_impl {
                         if let Err(error) =
                             persist_core_recovery_state(&data_dir, &CoreRecoveryState::default())
                         {
-                            eprintln!("清理过期 Service Core 恢复状态失败：{error}");
+                            crate::diagnostics::warn(
+                                "service",
+                                format!("清理过期 Service Core 恢复状态失败：{error}"),
+                            );
                         }
                     }
                     state
                 }
                 Err(error) => {
-                    eprintln!("读取 Service Core 恢复状态失败，已重置：{error}");
+                    crate::diagnostics::warn(
+                        "service",
+                        format!("读取 Service Core 恢复状态失败，已重置：{error}"),
+                    );
                     if let Err(reset_error) =
                         persist_core_recovery_state(&data_dir, &CoreRecoveryState::default())
                     {
-                        eprintln!("重置 Service Core 恢复状态失败：{reset_error}");
+                        crate::diagnostics::error(
+                            "service",
+                            format!("重置 Service Core 恢复状态失败：{reset_error}"),
+                        );
                     }
                     CoreRecoveryState::default()
                 }
@@ -3853,7 +3865,7 @@ rules:
                     self.ensure_profile_apply_allowed()?;
                     let result = self.apply_profile(&profile_id).await?;
                     if let Err(error) = self.rebind_tun_profile(&profile_id) {
-                        eprintln!("{error}");
+                        crate::diagnostics::error("service", error);
                     }
                     Ok(serde_json::to_value(result).map_err(|e| e.to_string())?)
                 }
@@ -4132,7 +4144,10 @@ rules:
 
             match self.automatic_start_locked().await {
                 Ok(Some(_)) | Ok(None) => {}
-                Err(error) => eprintln!("Service Mihomo 自动恢复失败：{error}"),
+                Err(error) => crate::diagnostics::error(
+                    "service",
+                    format!("Service Mihomo 自动恢复失败：{error}"),
+                ),
             }
         }
 

@@ -3,7 +3,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -15,6 +15,12 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 use crate::{mihomo, outbound, profiles, service, system_proxy, tun};
 
 const MAX_EVENTS: usize = 3000;
+/// Cap for entries logged before [`init`] registers the GUI `AppHandle`
+/// (early startup, or the Service process, which never registers one).
+const MAX_PENDING: usize = 500;
+
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+static PENDING: Mutex<VecDeque<DiagnosticEvent>> = Mutex::new(VecDeque::new());
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,23 +36,106 @@ pub(crate) struct DiagnosticLogState {
     entries: Mutex<VecDeque<DiagnosticEvent>>,
 }
 
-pub(crate) fn record_event(app: &AppHandle, level: &str, category: &str, message: impl AsRef<str>) {
-    let Some(state) = app.try_state::<DiagnosticLogState>() else {
-        return;
-    };
-    let entry = DiagnosticEvent {
-        timestamp: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64,
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// Builds one entry, redacting secrets up front so every sink (diagnostic
+/// bundle, logs page, pending buffer, stderr fallback) only ever sees the
+/// redacted text.
+fn make_event(level: &str, category: &str, message: &str, timestamp: u64) -> DiagnosticEvent {
+    DiagnosticEvent {
+        timestamp,
         level: level.to_ascii_uppercase(),
         category: category.to_string(),
-        message: crate::mihomo::logs::redact_text(message.as_ref()),
-    };
-    let Ok(mut entries) = state.entries.lock() else {
-        return;
-    };
-    push_event(&mut entries, entry);
+        message: crate::mihomo::logs::redact_text(message),
+    }
+}
+
+/// Writes an entry to the diagnostic state and mirrors it onto the logs
+/// page. The single delivery path behind [`log`] and [`record_event`], so
+/// an entry is never written twice.
+fn deliver(app: &AppHandle, entry: &DiagnosticEvent) {
+    if let Some(state) = app.try_state::<DiagnosticLogState>() {
+        if let Ok(mut entries) = state.entries.lock() {
+            push_event(&mut entries, entry.clone());
+        }
+    }
+    crate::mihomo::logs::record_app_entry(
+        app,
+        &entry.level,
+        &entry.category,
+        &entry.message,
+        entry.timestamp,
+    );
+}
+
+/// Registers the GUI `AppHandle` for [`log`] and flushes anything logged
+/// before registration into the diagnostic state and onto the logs page.
+/// Call once at the start of GUI setup. The Service process never calls
+/// this, so its entries stay on the stderr fallback below.
+pub(crate) fn init(app: &AppHandle) {
+    let _ = APP_HANDLE.set(app.clone());
+    let pending = PENDING
+        .lock()
+        .map(|mut buffer| drain_pending(&mut buffer))
+        .unwrap_or_default();
+    if let Some(handle) = APP_HANDLE.get() {
+        for entry in &pending {
+            deliver(handle, entry);
+        }
+    }
+}
+
+/// The unified log entry point for GUI-process code: redacts the message,
+/// then records it for the diagnostic bundle and shows it on the logs page
+/// with a `[category]` prefix. Before [`init`] (early startup) or in the
+/// Service process, the entry goes to a bounded pending buffer and is
+/// echoed to stderr so it is never silently dropped.
+pub(crate) fn log(level: &str, category: &str, message: impl AsRef<str>) {
+    let entry = make_event(level, category, message.as_ref(), now_millis());
+    match APP_HANDLE.get() {
+        Some(app) => deliver(app, &entry),
+        None => {
+            eprintln!("[{}] {}", entry.category, entry.message);
+            if let Ok(mut pending) = PENDING.lock() {
+                push_pending(&mut pending, entry);
+            }
+        }
+    }
+}
+
+pub(crate) fn error(category: &str, message: impl AsRef<str>) {
+    log("error", category, message);
+}
+
+pub(crate) fn warn(category: &str, message: impl AsRef<str>) {
+    log("warn", category, message);
+}
+
+pub(crate) fn info(category: &str, message: impl AsRef<str>) {
+    log("info", category, message);
+}
+
+pub(crate) fn record_event(app: &AppHandle, level: &str, category: &str, message: impl AsRef<str>) {
+    deliver(
+        app,
+        &make_event(level, category, message.as_ref(), now_millis()),
+    );
+}
+
+fn push_pending(buffer: &mut VecDeque<DiagnosticEvent>, entry: DiagnosticEvent) {
+    buffer.push_back(entry);
+    while buffer.len() > MAX_PENDING {
+        buffer.pop_front();
+    }
+}
+
+fn drain_pending(buffer: &mut VecDeque<DiagnosticEvent>) -> Vec<DiagnosticEvent> {
+    buffer.drain(..).collect()
 }
 
 fn push_event(entries: &mut VecDeque<DiagnosticEvent>, entry: DiagnosticEvent) {
@@ -272,8 +361,8 @@ pub(crate) async fn diagnostic_bundle_generate(app: AppHandle) -> Result<String,
 #[cfg(test)]
 mod tests {
     use super::{
-        network_summary, push_event, sanitize_network_value, version_string, DiagnosticEvent,
-        MAX_EVENTS,
+        drain_pending, make_event, network_summary, push_event, push_pending,
+        sanitize_network_value, version_string, DiagnosticEvent, MAX_EVENTS, MAX_PENDING,
     };
     use crate::tun::NetworkSnapshot;
     use serde_json::json;
@@ -351,5 +440,61 @@ mod tests {
         assert_eq!(entries.len(), MAX_EVENTS);
         assert_eq!(entries.front().unwrap().timestamp, 5);
         assert_eq!(entries.back().unwrap().timestamp, MAX_EVENTS as u64 + 4);
+    }
+
+    #[test]
+    fn pending_buffer_evicts_oldest_beyond_the_cap() {
+        let mut buffer = VecDeque::new();
+        for timestamp in 0..(MAX_PENDING as u64 + 5) {
+            push_pending(&mut buffer, make_event("info", "test", "early", timestamp));
+        }
+        assert_eq!(buffer.len(), MAX_PENDING);
+        assert_eq!(buffer.front().unwrap().timestamp, 5);
+        assert_eq!(buffer.back().unwrap().timestamp, MAX_PENDING as u64 + 4);
+    }
+
+    #[test]
+    fn draining_pending_preserves_order_and_empties_the_buffer() {
+        let mut buffer = VecDeque::new();
+        for timestamp in 0..3 {
+            push_pending(
+                &mut buffer,
+                make_event("warn", "test", &format!("entry {timestamp}"), timestamp),
+            );
+        }
+        let drained = drain_pending(&mut buffer);
+        assert!(buffer.is_empty());
+        assert_eq!(
+            drained
+                .iter()
+                .map(|entry| entry.message.as_str())
+                .collect::<Vec<_>>(),
+            ["entry 0", "entry 1", "entry 2"]
+        );
+        // A second flush (e.g. a repeated init) has nothing left to deliver.
+        assert!(drain_pending(&mut buffer).is_empty());
+    }
+
+    #[test]
+    fn log_entries_are_redacted_before_reaching_any_sink() {
+        // make_event is the construction path log() uses for the pending
+        // buffer, the stderr fallback, and delivery alike.
+        let mut buffer = VecDeque::new();
+        push_pending(
+            &mut buffer,
+            make_event(
+                "error",
+                "service",
+                "connect failed token=abc123 password=hunter2",
+                1,
+            ),
+        );
+        let entry = buffer.front().unwrap();
+        assert_eq!(entry.level, "ERROR");
+        assert_eq!(entry.category, "service");
+        assert!(!entry.message.contains("abc123"));
+        assert!(!entry.message.contains("hunter2"));
+        assert!(entry.message.contains("token=***"));
+        assert!(entry.message.contains("password=***"));
     }
 }

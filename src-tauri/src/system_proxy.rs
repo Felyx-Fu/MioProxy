@@ -617,8 +617,10 @@ pub async fn recover_stale_state(app: &AppHandle) -> Result<(), String> {
     let mixed_port = match mihomo::mixed_port(app) {
         Ok(mixed_port) => mixed_port,
         Err(error) => {
-            eprintln!("无法确认 MioProxy System Proxy 端口，保留恢复快照：{error}");
-            crate::diagnostics::record_event(app, "warn", "system-proxy", error);
+            crate::diagnostics::warn(
+                "system-proxy",
+                format!("无法确认 MioProxy System Proxy 端口，保留恢复快照：{error}"),
+            );
             return Ok(());
         }
     };
@@ -626,12 +628,9 @@ pub async fn recover_stale_state(app: &AppHandle) -> Result<(), String> {
     let listeners = listener_pids(mixed_port)?;
     let expected_pid = restore_listener_pid(app, &snapshot, mixed_port, &listeners).await?;
     if !should_restore_lifecycle_snapshot(&current, mixed_port, expected_pid, &listeners) {
-        eprintln!("检测到外部 System Proxy 接管，丢弃过期 MioProxy 恢复快照");
-        crate::diagnostics::record_event(
-            app,
-            "info",
+        crate::diagnostics::info(
             "system-proxy",
-            "Discarded stale System Proxy snapshot because Windows state is externally owned",
+            "检测到外部 System Proxy 接管，丢弃过期 MioProxy 恢复快照",
         );
         forget_managed_snapshot(app)?;
         return Ok(());
@@ -640,12 +639,9 @@ pub async fn recover_stale_state(app: &AppHandle) -> Result<(), String> {
     if mihomo::is_running().await {
         snapshot.managed_listener_pid = expected_pid;
         store_managed_snapshot(app, snapshot)?;
-        eprintln!("Mihomo 仍在运行，保留当前 System Proxy 并延后恢复快照");
-        crate::diagnostics::record_event(
-            app,
-            "info",
+        crate::diagnostics::info(
             "system-proxy",
-            "Retained MioProxy System Proxy while Mihomo is running",
+            "Mihomo 仍在运行，保留当前 System Proxy 并延后恢复快照",
         );
         return Ok(());
     }

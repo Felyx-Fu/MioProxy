@@ -52,12 +52,41 @@ pub(crate) fn recent_entries(app: &AppHandle) -> Vec<LogEntry> {
 }
 
 fn record_entry(app: &AppHandle, entry: &LogEntry) {
-    if let Ok(mut entries) = app.state::<LogStreamState>().entries.lock() {
-        entries.push_back(entry.clone());
-        while entries.len() > MAX_ENTRIES {
-            entries.pop_front();
-        }
+    let Some(state) = app.try_state::<LogStreamState>() else {
+        return;
+    };
+    let Ok(mut entries) = state.entries.lock() else {
+        return;
+    };
+    entries.push_back(entry.clone());
+    while entries.len() > MAX_ENTRIES {
+        entries.pop_front();
     }
+}
+
+/// Builds the logs-page entry for an application (non-Mihomo) log line.
+/// `message` must already be redacted by the caller.
+fn app_entry(level: &str, category: &str, message: &str, timestamp: u64) -> LogEntry {
+    LogEntry {
+        timestamp,
+        level: normalize_level(level),
+        message: format!("[{category}] {message}"),
+    }
+}
+
+/// Records an application log line (from `crate::diagnostics::log`) in the
+/// log stream state and emits it to the logs page, alongside Mihomo's own
+/// lines. `message` must already be redacted by the caller.
+pub(crate) fn record_app_entry(
+    app: &AppHandle,
+    level: &str,
+    category: &str,
+    message: &str,
+    timestamp: u64,
+) {
+    let entry = app_entry(level, category, message, timestamp);
+    record_entry(app, &entry);
+    let _ = app.emit(EVENT, entry);
 }
 
 pub(crate) fn redact_text(input: &str) -> String {
@@ -477,7 +506,17 @@ async fn run(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_level, redact_controller_response, redact_text};
+    use super::{app_entry, normalize_level, redact_controller_response, redact_text};
+
+    #[test]
+    fn app_entries_carry_the_category_prefix_and_normalized_level() {
+        let entry = app_entry("warn", "traffic", "保存每日流量统计失败：disk full", 42);
+        assert_eq!(entry.timestamp, 42);
+        assert_eq!(entry.level, "WARN");
+        assert_eq!(entry.message, "[traffic] 保存每日流量统计失败：disk full");
+        assert_eq!(app_entry("error", "update", "x", 0).level, "ERROR");
+        assert_eq!(app_entry("info", "gui", "x", 0).level, "INFO");
+    }
 
     #[test]
     fn normalizes_mihomo_log_levels_for_filters() {
