@@ -1,7 +1,7 @@
 use super::*;
 
 #[tauri::command]
-pub fn override_get(app: AppHandle) -> Result<OverrideSnapshot, String> {
+pub fn override_get(app: AppHandle) -> Result<OverrideSnapshot, crate::error::AppError> {
     let (_value, content) = read_override_value(&app)?;
     let path = override_path(&app)?;
     Ok(OverrideSnapshot {
@@ -13,7 +13,10 @@ pub fn override_get(app: AppHandle) -> Result<OverrideSnapshot, String> {
 }
 
 #[tauri::command]
-pub async fn override_set(app: AppHandle, content: String) -> Result<OverrideSnapshot, String> {
+pub async fn override_set(
+    app: AppHandle,
+    content: String,
+) -> Result<OverrideSnapshot, crate::error::AppError> {
     let _transition = ensure_override_editable(&app).await?;
     let value = if content.trim().is_empty() {
         empty_mapping()
@@ -22,7 +25,9 @@ pub async fn override_set(app: AppHandle, content: String) -> Result<OverrideSna
             .map_err(|e| format!("本地 Override YAML 无效：{e}"))?
     };
     if !value.is_mapping() {
-        return Err("本地 Override 根节点必须是 YAML 对象".to_string());
+        return Err(crate::error::AppError::config(
+            "本地 Override 根节点必须是 YAML 对象".to_string(),
+        ));
     }
     let snapshot = write_override_value(&app, &value)?;
     Ok(OverrideSnapshot {
@@ -32,7 +37,10 @@ pub async fn override_set(app: AppHandle, content: String) -> Result<OverrideSna
 }
 
 #[tauri::command]
-pub async fn config_preview(app: AppHandle, profile_id: String) -> Result<ConfigPreview, String> {
+pub async fn config_preview(
+    app: AppHandle,
+    profile_id: String,
+) -> Result<ConfigPreview, crate::error::AppError> {
     let _registry = crate::profiles::lock_registry().await;
     let (profile, value, override_active) = build_value(&app, &profile_id)?;
     let yaml = serde_yaml::to_string(&value).map_err(|e| format!("生成最终配置失败：{e}"))?;
@@ -160,7 +168,10 @@ pub async fn apply_profile(app: AppHandle, profile_id: String) -> Result<String,
 }
 
 #[tauri::command]
-pub async fn config_apply(app: AppHandle, profile_id: String) -> Result<ConfigApplyResult, String> {
+pub async fn config_apply(
+    app: AppHandle,
+    profile_id: String,
+) -> Result<ConfigApplyResult, crate::error::AppError> {
     crate::ensure_mutations_allowed(&app)?;
     let _transition = crate::tun::lock_transitions().await;
     crate::tun::ensure_profile_apply_allowed(&app)?;
@@ -174,7 +185,10 @@ pub async fn config_apply(app: AppHandle, profile_id: String) -> Result<ConfigAp
 }
 
 #[tauri::command]
-pub async fn dns_get(app: AppHandle, profile_id: String) -> Result<DnsSettings, String> {
+pub async fn dns_get(
+    app: AppHandle,
+    profile_id: String,
+) -> Result<DnsSettings, crate::error::AppError> {
     let _registry = crate::profiles::lock_registry().await;
     let (_, value, _) = build_value(&app, &profile_id)?;
     let dns = value.as_mapping().and_then(|map| mapping_value(map, "dns"));
@@ -182,7 +196,10 @@ pub async fn dns_get(app: AppHandle, profile_id: String) -> Result<DnsSettings, 
 }
 
 #[tauri::command]
-pub async fn dns_set(app: AppHandle, settings: DnsSettings) -> Result<OverrideSnapshot, String> {
+pub async fn dns_set(
+    app: AppHandle,
+    settings: DnsSettings,
+) -> Result<OverrideSnapshot, crate::error::AppError> {
     let _transition = ensure_override_editable(&app).await?;
     let (mut value, _) = read_override_value(&app)?;
     let map = value
@@ -192,5 +209,5 @@ pub async fn dns_set(app: AppHandle, settings: DnsSettings) -> Result<OverrideSn
     let mut dns = existing_dns;
     merge_values(&mut dns, dns_value(&settings));
     map.insert(value_key("dns"), dns);
-    write_override_value(&app, &value)
+    write_override_value(&app, &value).map_err(crate::error::AppError::config)
 }

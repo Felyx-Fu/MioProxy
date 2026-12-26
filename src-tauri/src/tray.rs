@@ -315,7 +315,10 @@ pub async fn update_current_node(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub(crate) fn tray_set_locale(app: AppHandle, locale: UiLocaleRequest) -> Result<(), String> {
+pub(crate) fn tray_set_locale(
+    app: AppHandle,
+    locale: UiLocaleRequest,
+) -> Result<(), crate::error::AppError> {
     let state = app.state::<TrayState>();
     let locale = UiLocale::from(locale);
     *state.locale.lock().map_err(|_| "托盘状态锁异常")? = locale;
@@ -346,7 +349,7 @@ pub(crate) fn tray_set_locale(app: AppHandle, locale: UiLocaleRequest) -> Result
         &state.current_node_item,
         locale.current_node_text(&current_node),
     )?;
-    update(&state.exit_item, labels.exit.to_string())
+    update(&state.exit_item, labels.exit.to_string()).map_err(crate::error::AppError::internal)
 }
 
 #[cfg(test)]

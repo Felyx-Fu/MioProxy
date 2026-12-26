@@ -88,13 +88,16 @@ pub fn set_enabled(enabled: bool, start_minimized: bool) -> Result<StartupSettin
 }
 
 #[tauri::command]
-pub fn startup_status() -> Result<StartupSettings, String> {
-    status()
+pub fn startup_status() -> Result<StartupSettings, crate::error::AppError> {
+    status().map_err(crate::error::AppError::permission)
 }
 
 #[tauri::command]
-pub fn startup_set(enabled: bool, start_minimized: bool) -> Result<StartupSettings, String> {
-    set_enabled(enabled, start_minimized)
+pub fn startup_set(
+    enabled: bool,
+    start_minimized: bool,
+) -> Result<StartupSettings, crate::error::AppError> {
+    set_enabled(enabled, start_minimized).map_err(crate::error::AppError::permission)
 }
 
 #[cfg(test)]

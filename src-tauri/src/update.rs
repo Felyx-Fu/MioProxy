@@ -523,18 +523,20 @@ async fn restore_previous_state(
 pub(crate) async fn update_prepare(
     app: AppHandle,
     target_version: String,
-) -> Result<UpdateStatus, String> {
+) -> Result<UpdateStatus, crate::error::AppError> {
     ensure_upgrade(CURRENT_VERSION, &target_version)?;
     let lifecycle = app.state::<AppLifecycle>();
     if lifecycle.updating.swap(true, Ordering::SeqCst) {
-        return Err("已有更新正在准备，拒绝并发安装".to_string());
+        return Err(crate::error::AppError::update(
+            "已有更新正在准备，拒绝并发安装".to_string(),
+        ));
     }
 
     let snapshot = match capture_runtime_snapshot(&app).await {
         Ok(snapshot) => snapshot,
         Err(error) => {
             lifecycle.updating.store(false, Ordering::SeqCst);
-            return Err(error);
+            return Err(crate::error::AppError::update(error));
         }
     };
     let checkpoint = UpdateCheckpoint {
@@ -551,7 +553,7 @@ pub(crate) async fn update_prepare(
     };
     if let Err(error) = write_checkpoint(&app, &checkpoint) {
         lifecycle.updating.store(false, Ordering::SeqCst);
-        return Err(error);
+        return Err(crate::error::AppError::update(error));
     }
 
     let result = async {
@@ -578,12 +580,12 @@ pub(crate) async fn update_prepare(
         lifecycle.updating.store(false, Ordering::SeqCst);
         if let Err(recovery_error) = recover_after_update_failure(&app).await {
             crate::diagnostics::record_event(&app, "error", "update", &error);
-            return Err(format!(
+            return Err(crate::error::AppError::update(format!(
                 "{error}；更新失败后的网络状态恢复也失败：{recovery_error}"
-            ));
+            )));
         }
         crate::diagnostics::record_event(&app, "error", "update", &error);
-        return Err(error);
+        return Err(crate::error::AppError::update(error));
     }
     crate::diagnostics::record_event(
         &app,
@@ -617,7 +619,7 @@ pub(crate) fn before_updater_exit(app: &AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub(crate) async fn update_check<R: Runtime>(
     webview: Webview<R>,
-) -> Result<Option<UpdateMetadata>, String> {
+) -> Result<Option<UpdateMetadata>, crate::error::AppError> {
     if update_check_disabled() {
         return Ok(None);
     }
@@ -665,7 +667,7 @@ pub(crate) async fn update_check<R: Runtime>(
 }
 
 #[tauri::command]
-pub(crate) async fn update_status(app: AppHandle) -> Result<UpdateStatus, String> {
+pub(crate) async fn update_status(app: AppHandle) -> Result<UpdateStatus, crate::error::AppError> {
     let checkpoint = checkpoint_for_app(&app)?;
     let recovery_error = checkpoint.as_ref().and_then(checkpoint_error);
     let updating = app
@@ -680,8 +682,10 @@ pub(crate) async fn update_status(app: AppHandle) -> Result<UpdateStatus, String
 }
 
 #[tauri::command]
-pub(crate) fn update_preferences_status(app: AppHandle) -> Result<UpdatePreferences, String> {
-    read_preferences_at(&preferences_path(&app)?)
+pub(crate) fn update_preferences_status(
+    app: AppHandle,
+) -> Result<UpdatePreferences, crate::error::AppError> {
+    read_preferences_at(&preferences_path(&app)?).map_err(crate::error::AppError::update)
 }
 
 #[tauri::command]
@@ -689,7 +693,7 @@ pub(crate) fn update_preferences_set(
     app: AppHandle,
     check_on_startup: bool,
     auto_download: bool,
-) -> Result<UpdatePreferences, String> {
+) -> Result<UpdatePreferences, crate::error::AppError> {
     crate::ensure_mutations_allowed(&app)?;
     let preferences = UpdatePreferences {
         check_on_startup,
@@ -703,7 +707,7 @@ pub(crate) fn update_preferences_set(
 pub(crate) async fn update_mark_failed(
     app: AppHandle,
     error: String,
-) -> Result<UpdateStatus, String> {
+) -> Result<UpdateStatus, crate::error::AppError> {
     let path = checkpoint_path(&app)?;
     if let Some(mut checkpoint) = read_checkpoint_at(&path)? {
         checkpoint.phase = UpdatePhase::Failed;
@@ -721,7 +725,7 @@ pub(crate) async fn update_mark_failed(
         .await
         .map_err(|status_error| format!("{error}；读取更新状态失败：{status_error}"))?;
     if let Some(recovery_error) = recovery_error {
-        return Err(recovery_error);
+        return Err(crate::error::AppError::update(recovery_error));
     }
     Ok(status)
 }

@@ -292,7 +292,9 @@ pub(crate) fn verify_stopped_for_update() -> Result<(), String> {
 
 #[cfg(not(windows))]
 #[tauri::command]
-pub async fn service_status_command(_app: AppHandle) -> Result<ServiceConnectionStatus, String> {
+pub async fn service_status_command(
+    _app: AppHandle,
+) -> Result<ServiceConnectionStatus, crate::error::AppError> {
     Ok(ServiceConnectionStatus::disconnected(
         ServiceProjectionState::Stopped,
         None,
@@ -302,18 +304,30 @@ pub async fn service_status_command(_app: AppHandle) -> Result<ServiceConnection
 
 #[cfg(windows)]
 #[tauri::command]
-pub async fn service_status_command(app: AppHandle) -> Result<ServiceConnectionStatus, String> {
-    windows_impl::service_status(app).await
+pub async fn service_status_command(
+    app: AppHandle,
+) -> Result<ServiceConnectionStatus, crate::error::AppError> {
+    windows_impl::service_status(app)
+        .await
+        .map_err(crate::error::AppError::service)
 }
 
 #[cfg(all(windows, feature = "validation-fault-injection"))]
 #[tauri::command]
-pub async fn validation_crash_managed_core(app: AppHandle) -> Result<Value, String> {
-    windows_impl::validation_crash_managed_core(app).await
+pub async fn validation_crash_managed_core(
+    app: AppHandle,
+) -> Result<Value, crate::error::AppError> {
+    windows_impl::validation_crash_managed_core(app)
+        .await
+        .map_err(crate::error::AppError::service)
 }
 
 #[cfg(all(not(windows), feature = "validation-fault-injection"))]
 #[tauri::command]
-pub async fn validation_crash_managed_core(_app: AppHandle) -> Result<Value, String> {
-    Err("受管 Mihomo 故障注入仅支持 Windows Service 验收构建".to_string())
+pub async fn validation_crash_managed_core(
+    _app: AppHandle,
+) -> Result<Value, crate::error::AppError> {
+    Err(crate::error::AppError::service(
+        "受管 Mihomo 故障注入仅支持 Windows Service 验收构建",
+    ))
 }

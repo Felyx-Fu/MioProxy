@@ -4,7 +4,7 @@ use super::*;
 pub async fn mihomo_start(
     app: AppHandle,
     state: State<'_, CoreState>,
-) -> Result<CoreStatus, String> {
+) -> Result<CoreStatus, crate::error::AppError> {
     crate::ensure_mutations_allowed(&app)?;
     let _lifecycle = CORE_LIFECYCLE_LOCK.lock().await;
     if let Some(status) =
@@ -16,7 +16,9 @@ pub async fn mihomo_start(
         crate::tray::update_current_node(&app).await;
         return Ok(status);
     }
-    start_gui_owned(&app, state.inner()).await
+    start_gui_owned(&app, state.inner())
+        .await
+        .map_err(crate::error::AppError::core)
 }
 
 pub(crate) async fn start_owned_for_lifecycle(app: &AppHandle) -> Result<CoreStatus, String> {
@@ -273,7 +275,7 @@ pub(crate) async fn start_gui_owned(
 pub async fn mihomo_stop(
     app: AppHandle,
     state: State<'_, CoreState>,
-) -> Result<CoreStatus, String> {
+) -> Result<CoreStatus, crate::error::AppError> {
     crate::ensure_mutations_allowed(&app)?;
     if !owns_core(&app) {
         if let Some(status) =
@@ -298,7 +300,9 @@ pub async fn mihomo_stop(
                 "mihomo",
                 "Refused to stop an external Mihomo process",
             );
-            return Err("当前 Mihomo 不是 MioProxy 管理，拒绝停止外部进程".to_string());
+            return Err(crate::error::AppError::core(
+                "当前 Mihomo 不是 MioProxy 管理，拒绝停止外部进程".to_string(),
+            ));
         }
     }
     traffic::stop(&app);
@@ -316,7 +320,9 @@ pub async fn mihomo_stop(
     crate::diagnostics::record_event(&app, "info", "mihomo", "GUI Mihomo stop requested");
     crate::system_proxy::restore_for_lifecycle(&app).await?;
     crate::tray::update_current_node(&app).await;
-    status_for(&app, CoreUserState::Stopped, None).await
+    status_for(&app, CoreUserState::Stopped, None)
+        .await
+        .map_err(crate::error::AppError::core)
 }
 
 pub(crate) async fn stop_owned_for_update(app: &AppHandle) -> Result<(), String> {
@@ -346,7 +352,7 @@ pub(crate) async fn stop_owned_for_update(app: &AppHandle) -> Result<(), String>
 }
 
 #[tauri::command]
-pub async fn mihomo_status(app: AppHandle) -> Result<CoreStatus, String> {
+pub async fn mihomo_status(app: AppHandle) -> Result<CoreStatus, crate::error::AppError> {
     let state = app.state::<CoreState>();
     let has_gui_child = managed_pid(state.inner())?.is_some();
     let gui_status = gui_owned_status(&app, state.inner()).await?;
@@ -368,12 +374,16 @@ pub async fn mihomo_status(app: AppHandle) -> Result<CoreStatus, String> {
     if gui_status.state != CoreUserState::Ready
         && persisted_service_core_pid_if_ready(&app).await?.is_some()
     {
-        return status_for(&app, CoreUserState::Ready, None).await;
+        return status_for(&app, CoreUserState::Ready, None)
+            .await
+            .map_err(crate::error::AppError::core);
     }
     Ok(gui_status)
 }
 
 #[tauri::command]
-pub async fn mihomo_version() -> Result<Value, String> {
-    api_get("/version").await
+pub async fn mihomo_version() -> Result<Value, crate::error::AppError> {
+    api_get("/version")
+        .await
+        .map_err(crate::error::AppError::core)
 }

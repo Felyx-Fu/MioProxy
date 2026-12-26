@@ -852,19 +852,21 @@ async fn require_service_status(
 #[tauri::command]
 pub(crate) async fn mihomo_core_update_status(
     app: tauri::AppHandle,
-) -> Result<CoreUpdateStatus, String> {
+) -> Result<CoreUpdateStatus, crate::error::AppError> {
     Ok(require_service_status(&app).await?.core_update)
 }
 
 #[tauri::command]
 pub(crate) async fn mihomo_core_update_check(
     app: tauri::AppHandle,
-) -> Result<CoreUpdateStatus, String> {
+) -> Result<CoreUpdateStatus, crate::error::AppError> {
     let Some(status) =
         crate::service::request_core_update(&app, crate::service::ServiceCommand::CoreCheck)
             .await?
     else {
-        return Err("Mihomo Core 更新必须由 MioProxy Service 管理，当前 IPC 不可用".to_string());
+        return Err(crate::error::AppError::update(
+            "Mihomo Core 更新必须由 MioProxy Service 管理，当前 IPC 不可用".to_string(),
+        ));
     };
     Ok(status)
 }
@@ -872,16 +874,18 @@ pub(crate) async fn mihomo_core_update_check(
 #[tauri::command]
 pub(crate) async fn mihomo_core_update_install(
     app: tauri::AppHandle,
-) -> Result<CoreUpdateStatus, String> {
+) -> Result<CoreUpdateStatus, crate::error::AppError> {
     crate::ensure_mutations_allowed(&app)?;
     if crate::system_proxy::is_enabled_for_update(&app)? {
-        return Err(
+        return Err(crate::error::AppError::update(
             "Core 更新前必须关闭 Windows System Proxy，避免 Mihomo 停止期间断网".to_string(),
-        );
+        ));
     }
     let lifecycle = app.state::<crate::AppLifecycle>();
     if lifecycle.updating.swap(true, Ordering::SeqCst) {
-        return Err("MioProxy 已有更新或 Core 操作正在进行，拒绝并发修改".to_string());
+        return Err(crate::error::AppError::update(
+            "MioProxy 已有更新或 Core 操作正在进行，拒绝并发修改".to_string(),
+        ));
     }
     let result = async {
         let Some(status) =
@@ -896,7 +900,7 @@ pub(crate) async fn mihomo_core_update_install(
     }
     .await;
     lifecycle.updating.store(false, Ordering::SeqCst);
-    result
+    result.map_err(crate::error::AppError::update)
 }
 
 #[cfg(test)]

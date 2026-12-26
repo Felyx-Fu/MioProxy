@@ -1,6 +1,7 @@
 mod config;
 mod core_update;
 mod diagnostics;
+pub(crate) mod error;
 mod geodata;
 mod migration;
 mod mihomo;

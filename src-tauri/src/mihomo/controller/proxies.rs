@@ -386,7 +386,7 @@ pub(crate) async fn authoritative_runtime_config(app: &AppHandle) -> Option<Stri
 }
 
 #[tauri::command]
-pub async fn mihomo_proxies(app: AppHandle) -> Result<Value, String> {
+pub async fn mihomo_proxies(app: AppHandle) -> Result<Value, crate::error::AppError> {
     let mut proxies = api_get("/proxies").await?;
     let provider_data = api_get("/providers/proxies").await.ok();
     let runtime_config = authoritative_runtime_config(&app)
@@ -411,23 +411,31 @@ pub async fn mihomo_proxies(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn mihomo_rules() -> Result<Value, String> {
-    api_get("/rules").await
+pub async fn mihomo_rules() -> Result<Value, crate::error::AppError> {
+    api_get("/rules")
+        .await
+        .map_err(crate::error::AppError::core)
 }
 
 #[tauri::command]
-pub async fn mihomo_rule_providers() -> Result<Value, String> {
-    api_get("/providers/rules").await
+pub async fn mihomo_rule_providers() -> Result<Value, crate::error::AppError> {
+    api_get("/providers/rules")
+        .await
+        .map_err(crate::error::AppError::core)
 }
 
 #[tauri::command]
-pub async fn mihomo_rule_provider_update(app: AppHandle, name: String) -> Result<Value, String> {
+pub async fn mihomo_rule_provider_update(
+    app: AppHandle,
+    name: String,
+) -> Result<Value, crate::error::AppError> {
     ensure_managed_core(&app).await?;
     api_put(
         &format!("/providers/rules/{}", encode_path_segment(&name)),
         Value::Null,
     )
     .await
+    .map_err(crate::error::AppError::core)
 }
 
 pub(crate) fn selected_node_from_snapshot(value: &Value) -> Option<String> {
@@ -455,13 +463,15 @@ pub async fn current_node() -> Option<String> {
 }
 
 #[tauri::command]
-pub async fn mihomo_reload(app: AppHandle) -> Result<Value, String> {
+pub async fn mihomo_reload(app: AppHandle) -> Result<Value, crate::error::AppError> {
     if let Some(result) = crate::service::request_reload(&app).await? {
         return Ok(result);
     }
     let (_, config) = runtime_paths(&app)?;
     if crate::config::read_text_file_at(&config, "读取 Mihomo 配置")?.is_none() {
-        return Err("运行配置不存在，请等待 Core Ready".to_string());
+        return Err(crate::error::AppError::core(
+            "运行配置不存在，请等待 Core Ready".to_string(),
+        ));
     }
     ensure_managed_core(&app).await?;
     api_put(
@@ -469,6 +479,7 @@ pub async fn mihomo_reload(app: AppHandle) -> Result<Value, String> {
         serde_json::json!({ "path": crate::config::mihomo_path_string(&config) }),
     )
     .await
+    .map_err(crate::error::AppError::core)
 }
 
 #[tauri::command]
@@ -476,7 +487,7 @@ pub async fn mihomo_select_proxy(
     app: AppHandle,
     group: String,
     proxy: String,
-) -> Result<Value, String> {
+) -> Result<Value, crate::error::AppError> {
     ensure_managed_core(&app).await?;
     let result = api_put(
         &format!("/proxies/{}", encode_path_segment(&group)),
@@ -486,7 +497,7 @@ pub async fn mihomo_select_proxy(
     if result.is_ok() {
         crate::tray::update_current_node(&app).await;
     }
-    result
+    result.map_err(crate::error::AppError::core)
 }
 
 pub(crate) fn normalize_mode(value: &str) -> Result<String, String> {
@@ -500,7 +511,10 @@ pub(crate) fn normalize_mode(value: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn mihomo_set_mode(app: AppHandle, mode: String) -> Result<CoreStatus, String> {
+pub async fn mihomo_set_mode(
+    app: AppHandle,
+    mode: String,
+) -> Result<CoreStatus, crate::error::AppError> {
     let mode = normalize_mode(&mode)?;
     ensure_managed_core(&app).await?;
     api_patch("/configs", serde_json::json!({ "mode": mode }))
@@ -508,18 +522,22 @@ pub async fn mihomo_set_mode(app: AppHandle, mode: String) -> Result<CoreStatus,
         .map_err(|error| format!("切换 Mihomo 模式失败：{error}"))?;
     let status = mihomo_status(app).await?;
     if status.mode != mode {
-        return Err(format!(
+        return Err(crate::error::AppError::core(format!(
             "Mihomo 模式切换后权威状态仍为 {}，预期为 {}",
             status.mode, mode
-        ));
+        )));
     }
     Ok(status)
 }
 
 #[tauri::command]
-pub async fn mihomo_proxy_delay(request: ProxyDelayRequest) -> Result<Value, String> {
+pub async fn mihomo_proxy_delay(
+    request: ProxyDelayRequest,
+) -> Result<Value, crate::error::AppError> {
     let path = delay_request_path(&request)?;
     let outer_timeout_ms =
         effective_delay_timeout_ms(request.timeout_ms) + DELAY_OUTER_TIMEOUT_BUFFER_MS;
-    api_get_with_timeout(&path, Duration::from_millis(outer_timeout_ms)).await
+    api_get_with_timeout(&path, Duration::from_millis(outer_timeout_ms))
+        .await
+        .map_err(crate::error::AppError::core)
 }

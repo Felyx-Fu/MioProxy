@@ -80,30 +80,34 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn window_hide_to_tray(window: WebviewWindow) -> Result<(), String> {
+pub fn window_hide_to_tray(window: WebviewWindow) -> Result<(), crate::error::AppError> {
     ensure_main_window(&window)?;
     window
         .set_skip_taskbar(true)
         .map_err(|error| error.to_string())?;
-    window.hide().map_err(|error| error.to_string())
+    window
+        .hide()
+        .map_err(|error| error.to_string())
+        .map_err(crate::error::AppError::internal)
 }
 
 #[tauri::command]
 pub fn window_set_maximize_button_rect(
     window: WebviewWindow,
     rect: LogicalRect,
-) -> Result<(), String> {
+) -> Result<(), crate::error::AppError> {
     ensure_main_window(&window)?;
     let scale_factor = window.scale_factor().map_err(|error| error.to_string())?;
     let inner_size = window.inner_size().map_err(|error| error.to_string())?;
     let logical_size = inner_size.to_logical::<f64>(scale_factor);
     platform::set_maximize_button_rect(rect.validate(logical_size.width, logical_size.height)?)
+        .map_err(crate::error::AppError::internal)
 }
 
 #[tauri::command]
-pub fn window_show_system_menu(window: WebviewWindow) -> Result<(), String> {
+pub fn window_show_system_menu(window: WebviewWindow) -> Result<(), crate::error::AppError> {
     ensure_main_window(&window)?;
-    platform::show_system_menu(&window)
+    platform::show_system_menu(&window).map_err(crate::error::AppError::internal)
 }
 
 #[tauri::command]
@@ -111,12 +115,12 @@ pub fn window_material_set(
     window: WebviewWindow,
     enabled: bool,
     theme: WindowThemePreference,
-) -> Result<WindowMaterialStatus, String> {
+) -> Result<WindowMaterialStatus, crate::error::AppError> {
     ensure_main_window(&window)?;
     window
         .set_theme(theme.tauri_theme())
         .map_err(|error| error.to_string())?;
-    platform::set_material(&window, enabled, theme)
+    platform::set_material(&window, enabled, theme).map_err(crate::error::AppError::internal)
 }
 
 #[cfg(windows)]

@@ -72,23 +72,32 @@ where
 }
 
 #[tauri::command]
-pub async fn mihomo_connections() -> Result<ConnectionsResponse, String> {
+pub async fn mihomo_connections() -> Result<ConnectionsResponse, crate::error::AppError> {
     let value = api_get("/connections").await?;
-    serde_json::from_value(value).map_err(|error| format!("解析 Mihomo connections 失败：{error}"))
+    serde_json::from_value(value)
+        .map_err(|error| format!("解析 Mihomo connections 失败：{error}"))
+        .map_err(crate::error::AppError::core)
 }
 
 #[tauri::command]
-pub async fn mihomo_close_connection(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn mihomo_close_connection(
+    app: AppHandle,
+    id: String,
+) -> Result<(), crate::error::AppError> {
     ensure_managed_core(&app).await?;
     api_delete(&format!("/connections/{}", encode_path_segment(&id)))
         .await
         .map(|_| ())
+        .map_err(crate::error::AppError::core)
 }
 
 #[tauri::command]
-pub async fn mihomo_close_all_connections(app: AppHandle) -> Result<(), String> {
+pub async fn mihomo_close_all_connections(app: AppHandle) -> Result<(), crate::error::AppError> {
     ensure_managed_core(&app).await?;
-    api_delete("/connections").await.map(|_| ())
+    api_delete("/connections")
+        .await
+        .map(|_| ())
+        .map_err(crate::error::AppError::core)
 }
 
 #[cfg(test)]

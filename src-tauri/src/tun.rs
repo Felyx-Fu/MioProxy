@@ -778,9 +778,11 @@ async fn disable_tun(app: &AppHandle, state: &TunState) -> Result<TunStatusSnaps
 pub async fn tun_status(
     app: AppHandle,
     state: State<'_, TunState>,
-) -> Result<TunStatusSnapshot, String> {
+) -> Result<TunStatusSnapshot, crate::error::AppError> {
     if active_runtime(&state)?.is_some() {
-        return with_external_tun_state(response(&state)?).await;
+        return with_external_tun_state(response(&state)?)
+            .await
+            .map_err(crate::error::AppError::service);
     }
     if let Some(snapshot) = crate::service::service_tun_status(&app).await? {
         let snapshot = apply_intent_to_snapshot(&state, snapshot)?;
@@ -790,7 +792,9 @@ pub async fn tun_status(
         ) {
             schedule_intent_reconciliation(&app, &state);
         }
-        return with_external_tun_state(snapshot).await;
+        return with_external_tun_state(snapshot)
+            .await
+            .map_err(crate::error::AppError::service);
     }
     let snapshot = apply_intent_to_snapshot(&state, response(&state)?)?;
     if matches!(
@@ -799,7 +803,9 @@ pub async fn tun_status(
     ) {
         schedule_intent_reconciliation(&app, &state);
     }
-    with_external_tun_state(snapshot).await
+    with_external_tun_state(snapshot)
+        .await
+        .map_err(crate::error::AppError::service)
 }
 
 pub(crate) async fn diagnostic_status(app: &AppHandle) -> Result<TunStatusSnapshot, String> {
@@ -833,19 +839,21 @@ pub async fn tun_set_enabled(
     state: State<'_, TunState>,
     enabled: bool,
     profile_id: Option<String>,
-) -> Result<TunStatusSnapshot, String> {
+) -> Result<TunStatusSnapshot, crate::error::AppError> {
     crate::ensure_mutations_allowed(&app)?;
     let _transition = lock_transitions().await;
     if active_runtime(&state)?.is_some() {
         if enabled {
-            return Err("GUI TUN 会话仍在运行，请先关闭本地 TUN".to_string());
+            return Err(crate::error::AppError::service(
+                "GUI TUN 会话仍在运行，请先关闭本地 TUN".to_string(),
+            ));
         }
         let generation = set_intent(&state, false, None)?;
         let result = disable_tun(&app, &state).await;
         if result.is_ok() {
             clear_intent_if_generation(&state, generation)?;
         }
-        return result;
+        return result.map_err(crate::error::AppError::service);
     }
     let generation = set_intent(&state, enabled, profile_id.clone())?;
     if let Some(snapshot) =
@@ -866,9 +874,13 @@ pub async fn tun_set_enabled(
     }
     clear_intent_if_generation(&state, generation)?;
     if enabled {
-        enable_tun(&app, &state, profile_id.unwrap_or_default()).await
+        enable_tun(&app, &state, profile_id.unwrap_or_default())
+            .await
+            .map_err(crate::error::AppError::service)
     } else {
-        disable_tun(&app, &state).await
+        disable_tun(&app, &state)
+            .await
+            .map_err(crate::error::AppError::service)
     }
 }
 

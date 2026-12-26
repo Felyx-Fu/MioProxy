@@ -1080,16 +1080,22 @@ pub async fn status(app: &AppHandle) -> Result<SystemProxyStatus, String> {
 }
 
 #[tauri::command]
-pub async fn system_proxy_status(app: AppHandle) -> Result<SystemProxyStatus, String> {
-    status(&app).await
+pub async fn system_proxy_status(
+    app: AppHandle,
+) -> Result<SystemProxyStatus, crate::error::AppError> {
+    status(&app)
+        .await
+        .map_err(crate::error::AppError::permission)
 }
 
 #[tauri::command]
 pub async fn system_proxy_set_enabled(
     app: AppHandle,
     enabled: bool,
-) -> Result<SystemProxyStatus, String> {
-    set_enabled(app, enabled).await
+) -> Result<SystemProxyStatus, crate::error::AppError> {
+    set_enabled(app, enabled)
+        .await
+        .map_err(crate::error::AppError::permission)
 }
 
 #[cfg(test)]

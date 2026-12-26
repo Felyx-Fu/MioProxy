@@ -1092,23 +1092,31 @@ fn normalize_subscription_body(body: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn profile_list(app: AppHandle) -> Result<Vec<Profile>, String> {
-    read_profiles(&app)
+pub fn profile_list(app: AppHandle) -> crate::error::AppResult<Vec<Profile>> {
+    read_profiles(&app).map_err(crate::error::AppError::subscription)
 }
 
 #[tauri::command]
-pub async fn profile_add(app: AppHandle, name: String, url: String) -> Result<Profile, String> {
+pub async fn profile_add(
+    app: AppHandle,
+    name: String,
+    url: String,
+) -> crate::error::AppResult<Profile> {
     crate::ensure_mutations_allowed(&app)?;
     let url = validate_subscription_url(&url)?;
     let name = name.trim();
     if name.is_empty() {
-        return Err("Profile 名称不能为空".to_string());
+        return Err(crate::error::AppError::subscription(
+            "Profile 名称不能为空".to_string(),
+        ));
     }
 
     let _registry = lock_registry().await;
     let mut profiles = read_profiles(&app)?;
     if profiles.iter().any(|profile| profile.url == url) {
-        return Err("这个订阅 URL 已经添加".to_string());
+        return Err(crate::error::AppError::subscription(
+            "这个订阅 URL 已经添加".to_string(),
+        ));
     }
 
     let profile = Profile {
@@ -1126,7 +1134,7 @@ pub async fn profile_add(app: AppHandle, name: String, url: String) -> Result<Pr
 }
 
 #[tauri::command]
-pub async fn profile_download(app: AppHandle, id: String) -> Result<Profile, String> {
+pub async fn profile_download(app: AppHandle, id: String) -> crate::error::AppResult<Profile> {
     crate::ensure_mutations_allowed(&app)?;
     let profile = {
         let _registry = lock_registry().await;
@@ -1153,7 +1161,9 @@ pub async fn profile_download(app: AppHandle, id: String) -> Result<Profile, Str
         .await
         .map_err(|e| format!("读取订阅失败：{e}"))?;
     if body.trim().is_empty() {
-        return Err("订阅响应为空".to_string());
+        return Err(crate::error::AppError::subscription(
+            "订阅响应为空".to_string(),
+        ));
     }
     let body = normalize_subscription_body(&body)?;
     crate::config::validate_profile_yaml(&body)?;
@@ -1181,7 +1191,7 @@ pub async fn profile_download(app: AppHandle, id: String) -> Result<Profile, Str
                     format!("清理未提交 Profile 文件失败：{cleanup_error}"),
                 );
             }
-            return Err(error);
+            return Err(crate::error::AppError::subscription(error));
         }
     };
     if let Err(error) = write_profiles(&app, &profiles) {
@@ -1191,7 +1201,7 @@ pub async fn profile_download(app: AppHandle, id: String) -> Result<Profile, Str
                 format!("清理未提交 Profile 文件失败：{cleanup_error}"),
             );
         }
-        return Err(error);
+        return Err(crate::error::AppError::subscription(error));
     }
     if let Some(previous_path) = previous_path {
         if previous_path != path.display().to_string() {
@@ -1205,13 +1215,15 @@ pub async fn profile_download(app: AppHandle, id: String) -> Result<Profile, Str
 }
 
 #[tauri::command]
-pub async fn profile_apply(app: AppHandle, id: String) -> Result<String, String> {
+pub async fn profile_apply(app: AppHandle, id: String) -> Result<String, crate::error::AppError> {
     crate::ensure_mutations_allowed(&app)?;
-    crate::config::apply_profile(app, id).await
+    crate::config::apply_profile(app, id)
+        .await
+        .map_err(crate::error::AppError::subscription)
 }
 
 #[tauri::command]
-pub async fn profile_remove(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn profile_remove(app: AppHandle, id: String) -> Result<(), crate::error::AppError> {
     crate::ensure_mutations_allowed(&app)?;
     let _registry = lock_registry().await;
     let data_dir = data_dir(&app)?;
@@ -1228,12 +1240,12 @@ pub async fn profile_remove(app: AppHandle, id: String) -> Result<(), String> {
     if let Err(error) = write_profiles(&app, &profiles) {
         if active_was_removed {
             if let Err(rollback_error) = crate::config::set_active_profile_id_at(&data_dir, &id) {
-                return Err(format!(
+                return Err(crate::error::AppError::subscription(format!(
                     "删除 Profile 失败：{error}；恢复活动来源指针失败：{rollback_error}"
-                ));
+                )));
             }
         }
-        return Err(error);
+        return Err(crate::error::AppError::subscription(error));
     }
     if let Some(path) = previous_path {
         if let Err(error) = remove_profile_file(&data_dir, &path) {

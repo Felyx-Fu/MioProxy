@@ -287,7 +287,9 @@ fn version_string(value: serde_json::Value) -> Option<String> {
 }
 
 #[tauri::command]
-pub(crate) async fn diagnostic_bundle_generate(app: AppHandle) -> Result<String, String> {
+pub(crate) async fn diagnostic_bundle_generate(
+    app: AppHandle,
+) -> Result<String, crate::error::AppError> {
     let path = bundle_path(&app)?;
     let file = File::options()
         .write(true)
