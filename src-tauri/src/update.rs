@@ -996,7 +996,7 @@ mod tests {
         );
 
         let mut mismatch = base;
-        mismatch.target_version = "1.0.6".to_string();
+        mismatch.target_version = "1.0.7".to_string();
         assert_eq!(
             checkpoint_recovery(&mismatch),
             CheckpointRecovery::VersionMismatch

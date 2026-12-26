@@ -5,6 +5,23 @@ release live in [`docs/releases/`](docs/releases/).
 
 ## Unreleased
 
+## v1.0.6 — Unified Logs & Clearer Errors (2026-12-26)
+
+- App logs unified onto the Logs page: all 27 GUI-process `eprintln!`
+  sites now go through one diagnostics entry point, redacted once,
+  recorded for the diagnostic bundle, and shown in the UI with a
+  `[category]` prefix.
+- Structured errors: backend failures are classified into 9 categories
+  (config, network, core, permission, subscription, service, update, IO,
+  internal); the UI shows a plain-language hint per category while the
+  original message is kept for logs and diagnostics.
+- Maintenance: split the largest backend modules (`service.rs`,
+  `controller.rs`, `config.rs`) into focused submodules, no behavior
+  change.
+- Frontend tests 138 → 142, Rust tests about 252 → about 260.
+
+See [`docs/releases/v1.0.6.md`](docs/releases/v1.0.6.md).
+
 ## v1.0.5 — Performance & More Subscription Protocols (2026-12-25)
 
 - Subscription URI import now also supports Shadowsocks (SIP002 and legacy
