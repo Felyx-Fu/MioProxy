@@ -473,11 +473,11 @@ fn runtime_proxy_group_config_is_exposed_as_latency_context() {
         r#"
 proxy-groups:
   - name: AUTO
-type: url-test
-url: https://group.example.test/204
-expected-status: 204
+    type: url-test
+    url: https://group.example.test/204
+    expected-status: 204
   - name: PROXY
-type: select
+    type: select
 "#,
     );
     assert_eq!(
@@ -503,9 +503,9 @@ fn strategy_group_order_preserves_runtime_config_order() {
         r#"
 proxy-groups:
   - name: B
-type: select
+    type: select
   - name: A
-type: select
+    type: select
 "#,
     )
     .expect("strategy group config");
@@ -526,7 +526,7 @@ fn strategy_group_order_appends_runtime_only_groups_after_configured_groups() {
         r#"
 proxy-groups:
   - name: PROXY
-type: select
+    type: select
 "#,
     )
     .expect("strategy group config");
@@ -581,9 +581,9 @@ fn strategy_group_order_does_not_fabricate_missing_configured_groups() {
         r#"
 proxy-groups:
   - name: MISSING
-type: select
+    type: select
   - name: A
-type: select
+    type: select
 "#,
     )
     .expect("strategy group config");
@@ -619,7 +619,7 @@ fn strategy_group_order_is_exposed_as_response_metadata() {
         r#"
 proxy-groups:
   - name: PROXY
-type: select
+    type: select
 "#,
     )
     .expect("strategy group config");
@@ -646,12 +646,12 @@ fn provider_group_fixture() -> (Value, RuntimeProxyGroupConfig, Value) {
         r#"
 proxy-providers:
   PROXY:
-type: http
+    type: http
 proxy-groups:
   - name: PROXY
-type: select
-use: [PROXY]
-proxies: [DIRECT]
+    type: select
+    use: [PROXY]
+    proxies: [DIRECT]
 "#,
     )
     .expect("provider group config");
@@ -763,8 +763,8 @@ fn compatible_only_node_uses_the_ordinary_delay_endpoint() {
         r#"
 proxy-groups:
   - name: AUTO
-type: select
-use: [default]
+    type: select
+    use: [default]
 "#,
     )
     .expect("compatible-only group config");
@@ -801,11 +801,11 @@ fn live_style_compatible_providers_do_not_create_artificial_ambiguity() {
         r#"
 proxy-providers:
   PROXY:
-type: http
+    type: http
 proxy-groups:
   - name: AUTO
-type: select
-use: [PROXY]
+    type: select
+    use: [PROXY]
 "#,
     )
     .expect("live-style group config");
@@ -842,8 +842,8 @@ fn group_generated_compatible_provider_named_proxy_is_ordinary() {
         r#"
 proxy-groups:
   - name: PROXY
-type: select
-proxies: [HK-1]
+    type: select
+    proxies: [HK-1]
 "#,
     )
     .expect("group-generated provider config");
@@ -885,8 +885,8 @@ proxy-providers:
   provider-b: {type: file}
 proxy-groups:
   - name: AUTO
-type: select
-use: [provider-a, provider-b]
+    type: select
+    use: [provider-a, provider-b]
 "#,
     )
     .expect("ambiguous provider config");
@@ -927,8 +927,8 @@ proxy-providers:
   PROXY: {{type: http}}
 proxy-groups:
   - name: AUTO
-type: select
-{include_key}: true
+    type: select
+    {include_key}: true
 "#
         );
         let config = serde_yaml::from_str::<RuntimeProxyGroupConfig>(&yaml)
@@ -968,11 +968,11 @@ proxy-providers:
   provider-a: {type: http}
 proxy-groups:
   - name: PROVIDER-GROUP
-type: select
-use: [provider-a]
+    type: select
+    use: [provider-a]
   - name: ORDINARY-GROUP
-type: select
-proxies: [same node]
+    type: select
+    proxies: [same node]
 "#,
     )
     .expect("same-name config");
@@ -1015,11 +1015,11 @@ fn nested_group_and_builtin_members_keep_their_kinds() {
         r#"
 proxy-groups:
   - name: OUTER
-type: select
-proxies: [NESTED, DIRECT]
+    type: select
+    proxies: [NESTED, DIRECT]
   - name: NESTED
-type: url-test
-proxies: [node]
+    type: url-test
+    proxies: [node]
 "#,
     )
     .expect("nested group config");

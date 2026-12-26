@@ -458,12 +458,15 @@ log-level: info
 ipv6: true
 external-controller: {controller}
 secret: "{secret}"
+
 proxies: []
+
 proxy-groups:
   - name: PROXY
-type: select
-proxies:
-  - DIRECT
+    type: select
+    proxies:
+      - DIRECT
+
 rules:
   - MATCH,PROXY
 "#,

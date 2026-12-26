@@ -331,19 +331,19 @@ dns:
 rules: [MATCH,DIRECT]
 proxies:
   - name: node
-type: vless
-server: node.example.invalid
-port: 443
-uuid: 11111111-2222-3333-4444-555555555555
-password: proxy-password-value
+    type: vless
+    server: node.example.invalid
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    password: proxy-password-value
 proxy-groups:
   - name: PROXY
-type: select
-proxies: [node]
+    type: select
+    proxies: [node]
 proxy-providers:
   airport:
-type: http
-url: https://subscription.example.invalid/private?token=subscription-token-value
+    type: http
+    url: https://subscription.example.invalid/private?token=subscription-token-value
 listeners: []
 "#;
     let candidate = last_known_good.replacen("enable: true", "enable: false", 1);
