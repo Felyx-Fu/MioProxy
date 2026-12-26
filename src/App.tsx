@@ -20,6 +20,7 @@ import { useTrafficFeed } from "./hooks/useTraffic";
 import { useLogsFeed } from "./hooks/useLogs";
 import { isNativeRuntime } from "./appearance/AppearanceProvider";
 import { useI18n } from "./i18n/I18nProvider";
+import { appErrorCode, formatAppError } from "./utils/appError";
 import { currentNodeDelayContext, loadDelayTestSettings, proxyDelayBusyKey, proxyDelayKey } from "./utils/latency";
 
 export type AppInitialState = {
@@ -108,10 +109,15 @@ export default function App({ initialState }: { initialState?: AppInitialState }
   }, []);
 
   function errorMessage(value: unknown) {
-    return value instanceof Error ? value.message : String(value).replace(/^Error:\s*/, "");
+    return formatAppError(value, (key, params) =>
+      t(key as Parameters<typeof t>[0], params),
+    );
   }
 
-  function isServiceIpcFailure(message: string) {
+  function isServiceIpcFailure(value: unknown) {
+    if (appErrorCode(value) === "service") return true;
+    // Legacy string errors (pre-structured payloads) still classify by text.
+    const message = typeof value === "string" ? value : "";
     return /MioProxy Service|IPC|Named Pipe|命名管道|pipe|服务端身份/i.test(message);
   }
 
@@ -160,7 +166,7 @@ export default function App({ initialState }: { initialState?: AppInitialState }
       } catch (e) {
         if (!isCurrent()) return next;
         const message = errorMessage(e);
-        if (isServiceIpcFailure(message)) return null;
+        if (isServiceIpcFailure(e)) return null;
         applyCoreLifecycleState("error");
         setCoreState("error");
         setCoreRecoveryError(message);
@@ -171,7 +177,7 @@ export default function App({ initialState }: { initialState?: AppInitialState }
     } catch (e) {
       if (!isCurrent()) return null;
       const message = errorMessage(e);
-      if (isServiceIpcFailure(message)) return null;
+      if (isServiceIpcFailure(e)) return null;
       applyCoreLifecycleState("error");
       setCoreState("error");
       setCoreRecoveryError(message);
@@ -215,7 +221,7 @@ export default function App({ initialState }: { initialState?: AppInitialState }
     } catch (e) {
       if (!appMounted.current || sequence !== systemProxyRefreshSequence.current) return null;
       if (systemProxyRequestInFlight.current && !force) return null;
-      if (isServiceIpcFailure(errorMessage(e))) return null;
+      if (isServiceIpcFailure(e)) return null;
       setProxyState("error");
       setError(errorMessage(e));
       return null;
@@ -239,7 +245,7 @@ export default function App({ initialState }: { initialState?: AppInitialState }
         if (clearError) setTunError(null);
       } catch (e) {
         const message = errorMessage(e);
-        if (!isServiceIpcFailure(message)) setTunError(message);
+        if (!isServiceIpcFailure(e)) setTunError(message);
       } finally {
         tunRefreshInFlight.current = null;
       }

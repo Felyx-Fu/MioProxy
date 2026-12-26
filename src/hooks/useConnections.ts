@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { mihomoApi } from "../api/mihomo";
+import { formatAppError } from "../utils/appError";
 import { connectionStore } from "../stores/connectionStore";
 
 // The connection store is a singleton, so its poller is one too: module
@@ -21,7 +22,7 @@ export async function refreshConnections() {
     const data = await mihomoApi.connections();
     if (isCurrent()) connectionStore.setData(data);
   } catch (error) {
-    if (isCurrent()) connectionStore.setError(String(error));
+    if (isCurrent()) connectionStore.setError(formatAppError(error));
   } finally {
     if (isCurrent()) requestInFlight = false;
   }

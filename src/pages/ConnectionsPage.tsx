@@ -1,3 +1,4 @@
+import { formatAppError } from "../utils/appError";
 import { Eye, Pause, Play, RefreshCw, Search, ShieldClose, Unplug, X } from "lucide-react";
 import { KeyboardEvent, memo, MouseEvent, useEffect, useMemo, useState } from "react";
 import type { ConnectionsResponse, MihomoConnection } from "../api/mihomo";
@@ -166,7 +167,7 @@ export function ConnectionsPage({ state, onRefresh, onClose, onCloseAll }: {
       await onClose(connection.id);
       if (selectedId === connection.id) setSelectedId(null);
     } catch (error) {
-      setCommandError(error instanceof Error ? error.message : String(error));
+      setCommandError(formatAppError(error));
     } finally {
       setBusyId(null);
     }
@@ -179,7 +180,7 @@ export function ConnectionsPage({ state, onRefresh, onClose, onCloseAll }: {
       await onCloseAll();
       setSelectedId(null);
     } catch (error) {
-      setCommandError(error instanceof Error ? error.message : String(error));
+      setCommandError(formatAppError(error));
     } finally {
       setBusyId(null);
       setConfirmingAll(false);

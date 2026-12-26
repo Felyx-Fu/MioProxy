@@ -108,6 +108,15 @@ export const enUS = {
   "statusbar.tun.off": "TUN Off",
 
   "feedback.closeToast": "Dismiss notification",
+  "error.config": "Configuration problem: {message}",
+  "error.network": "Network request failed: {message}",
+  "error.core": "Core problem: {message}",
+  "error.permission": "Permission problem: {message}",
+  "error.subscription": "Subscription problem: {message}",
+  "error.service": "MioProxy Service problem: {message}",
+  "error.update": "Update problem: {message}",
+  "error.io": "File problem: {message}",
+  "error.internal": "Something went wrong: {message}",
 
   "app.update.downloadComplete": "Update package downloaded.",
   "app.update.downloadFailed": "Update download failed: {message}",

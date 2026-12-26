@@ -1,3 +1,4 @@
+import { formatAppError } from "../utils/appError";
 import { Braces, Check, Eye, FileCode2, Save, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { mihomoApi, type ConfigPreview } from "../api/mihomo";
@@ -34,7 +35,7 @@ export function OverridesPage({ profileId }: { profileId: string | null }) {
         if (sequence === loadSequence.current) setPreview(nextPreview);
       }
     } catch (value) {
-      if (sequence === loadSequence.current) setError(value instanceof Error ? value.message : String(value));
+      if (sequence === loadSequence.current) setError(formatAppError(value));
     } finally {
       if (sequence === loadSequence.current) setLoading(false);
     }
@@ -56,7 +57,7 @@ export function OverridesPage({ profileId }: { profileId: string | null }) {
       setMessage(t("overrides.saved"));
       if (profileId) setPreview(await mihomoApi.configPreview(profileId));
     } catch (value) {
-      setError(value instanceof Error ? value.message : String(value));
+      setError(formatAppError(value));
     } finally {
       setSaving(false);
     }
@@ -77,7 +78,7 @@ export function OverridesPage({ profileId }: { profileId: string | null }) {
       setMessage(result.controllerValidated ? t("overrides.applied") : t("overrides.applyPending"));
       setPreview(await mihomoApi.configPreview(profileId));
     } catch (value) {
-      setError(value instanceof Error ? value.message : String(value));
+      setError(formatAppError(value));
     } finally {
       setApplying(false);
     }
@@ -96,7 +97,7 @@ export function OverridesPage({ profileId }: { profileId: string | null }) {
       setPreview(await mihomoApi.configPreview(profileId));
       setMessage(t("overrides.previewGenerated"));
     } catch (value) {
-      setError(value instanceof Error ? value.message : String(value));
+      setError(formatAppError(value));
     } finally {
       setLoading(false);
     }

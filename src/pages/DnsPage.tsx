@@ -1,3 +1,4 @@
+import { formatAppError } from "../utils/appError";
 import { Check, Database, RefreshCw, Save, Server, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { mihomoApi, type DnsSettings } from "../api/mihomo";
@@ -59,7 +60,7 @@ export function DnsPage({ profileId }: { profileId: string | null }) {
       setSettings(toDraft(next));
       setLoaded(true);
     } catch (value) {
-      if (sequence === loadSequence.current) setError(value instanceof Error ? value.message : String(value));
+      if (sequence === loadSequence.current) setError(formatAppError(value));
     } finally {
       if (sequence === loadSequence.current) setLoading(false);
     }
@@ -79,7 +80,7 @@ export function DnsPage({ profileId }: { profileId: string | null }) {
       await mihomoApi.dnsSet(toSettings(settings));
       setMessage(t("dns.saved"));
     } catch (value) {
-      setError(value instanceof Error ? value.message : String(value));
+      setError(formatAppError(value));
     } finally {
       setSaving(false);
     }
@@ -94,7 +95,7 @@ export function DnsPage({ profileId }: { profileId: string | null }) {
       const result = await mihomoApi.configApply(profileId);
       setMessage(result.controllerValidated ? t("dns.applied") : t("dns.applyPending"));
     } catch (value) {
-      setError(value instanceof Error ? value.message : String(value));
+      setError(formatAppError(value));
     } finally {
       setApplying(false);
     }

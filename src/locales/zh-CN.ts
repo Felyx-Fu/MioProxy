@@ -110,6 +110,15 @@ export const zhCN: Record<MessageKey, string> = {
   "statusbar.tun.off": "TUN 已关闭",
 
   "feedback.closeToast": "关闭提示",
+  "error.config": "配置有问题：{message}",
+  "error.network": "网络请求失败：{message}",
+  "error.core": "内核状态异常：{message}",
+  "error.permission": "权限不足：{message}",
+  "error.subscription": "订阅处理失败：{message}",
+  "error.service": "MioProxy Service 异常：{message}",
+  "error.update": "更新失败：{message}",
+  "error.io": "文件读写失败：{message}",
+  "error.internal": "出错了：{message}",
 
   "app.update.downloadComplete": "更新包下载完成。",
   "app.update.downloadFailed": "下载更新失败：{message}",

@@ -1,3 +1,4 @@
+import { formatAppError } from "../utils/appError";
 import { Database, RefreshCw, RotateCw, Search, Workflow } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { mihomoApi, type MihomoRule, type RuleProvider, type RuleProvidersResponse } from "../api/mihomo";
@@ -40,7 +41,7 @@ export function RulesPage({ running }: { running: boolean }) {
       setRules(rulesResult.rules ?? []);
       setProviders(providerMap(providersResult));
     } catch (value) {
-      setError(value instanceof Error ? value.message : String(value));
+      setError(formatAppError(value));
     } finally {
       setLoading(false);
     }
@@ -63,7 +64,7 @@ export function RulesPage({ running }: { running: boolean }) {
       setMessage(t("rules.providerRefreshed", { name }));
       await load();
     } catch (value) {
-      setError(value instanceof Error ? value.message : String(value));
+      setError(formatAppError(value));
     } finally {
       setBusyProvider(null);
     }
