@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { LogEntry } from "../stores/logStore";
 
 export type CoreState = "stopped" | "starting" | "ready" | "error";
 export type CoreMode = "rule" | "global" | "direct";
@@ -332,4 +333,5 @@ export const mihomoApi = {
   coreUpdateCheck: () => invoke<CoreUpdateStatus>("mihomo_core_update_check"),
   coreUpdateInstall: () => invoke<CoreUpdateStatus>("mihomo_core_update_install"),
   diagnosticBundleGenerate: () => invoke<string>("diagnostic_bundle_generate"),
+  logHistory: () => invoke<LogEntry[]>("log_history"),
 };

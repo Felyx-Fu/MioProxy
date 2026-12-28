@@ -111,6 +111,47 @@ describe("logStore", () => {
     unsubscribe();
   });
 
+  // Seq values are unique per test: seen seqs intentionally survive
+  // clear(), so reusing a seq across tests would dedupe against them.
+  it("dedupes entries by seq across and within batches", () => {
+    const seqEntry = (seq: number, message: string): LogEntry => ({ seq, timestamp: seq, level: "INFO", message });
+    logStore.appendMany([seqEntry(100_001, "a"), seqEntry(100_002, "b"), seqEntry(100_002, "b again")]);
+    logStore.append(seqEntry(100_001, "a again"));
+    logStore.appendMany([seqEntry(100_002, "b thrice"), seqEntry(100_003, "c")]);
+    expect(logStore.getSnapshot().entries.map((e) => e.message)).toEqual(["a", "b", "c"]);
+  });
+
+  it("always accepts seq-less entries, even identical ones", () => {
+    logStore.append(entry("same"));
+    logStore.append(entry("same"));
+    expect(logStore.getSnapshot().entries).toHaveLength(2);
+  });
+
+  it("merges a late history batch into seq order instead of appending it", () => {
+    const seqEntry = (seq: number): LogEntry => ({ seq, timestamp: seq, level: "INFO", message: `m${seq}` });
+    // Live entries flushed first, then the history pull resolves with
+    // older entries plus overlap.
+    logStore.appendMany([seqEntry(100_103), seqEntry(100_104)]);
+    logStore.appendMany([seqEntry(100_101), seqEntry(100_102), seqEntry(100_103)]);
+    expect(logStore.getSnapshot().entries.map((e) => e.seq)).toEqual([100_101, 100_102, 100_103, 100_104]);
+  });
+
+  it("clear does not let a history re-pull resurrect cleared entries", () => {
+    const seqEntry = (seq: number): LogEntry => ({ seq, timestamp: seq, level: "INFO", message: `m${seq}` });
+    logStore.appendMany([seqEntry(100_201), seqEntry(100_202)]);
+    logStore.clear();
+    logStore.appendMany([seqEntry(100_201), seqEntry(100_202), seqEntry(100_203)]);
+    expect(logStore.getSnapshot().entries.map((e) => e.seq)).toEqual([100_203]);
+  });
+
+  it("counts only accepted entries toward bufferedCount while paused", () => {
+    const seqEntry = (seq: number): LogEntry => ({ seq, timestamp: seq, level: "INFO", message: `m${seq}` });
+    logStore.append(seqEntry(100_301));
+    logStore.setPaused(true);
+    logStore.appendMany([seqEntry(100_301), seqEntry(100_302)]);
+    expect(logStore.getSnapshot().bufferedCount).toBe(1);
+  });
+
   it("does not notify after unsubscribe", () => {
     const listener = vi.fn();
     const unsubscribe = logStore.subscribe(listener);

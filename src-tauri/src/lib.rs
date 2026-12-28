@@ -223,6 +223,7 @@ pub fn run() {
             core_update::mihomo_core_update_check,
             core_update::mihomo_core_update_install,
             diagnostics::diagnostic_bundle_generate,
+            mihomo::logs::log_history,
             tray::tray_set_locale,
             window_shell::window_hide_to_tray,
             window_shell::window_set_maximize_button_rect,

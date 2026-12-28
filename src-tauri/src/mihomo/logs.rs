@@ -19,14 +19,14 @@ const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub struct LogStreamState {
     task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
-    entries: Mutex<VecDeque<LogEntry>>,
+    buffer: Mutex<LogBuffer>,
 }
 
 impl Default for LogStreamState {
     fn default() -> Self {
         Self {
             task: Mutex::new(None),
-            entries: Mutex::new(VecDeque::new()),
+            buffer: Mutex::new(LogBuffer::default()),
         }
     }
 }
@@ -34,6 +34,12 @@ impl Default for LogStreamState {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEntry {
+    /// Monotonic sequence assigned when the entry enters the history
+    /// buffer. The frontend deduplicates history/live overlap by `seq`,
+    /// so an entry emitted before the logs listener mounted (early
+    /// startup) shows up exactly once after the history pull. `0` only
+    /// on the not-yet-recorded drafts built by the producers below.
+    pub seq: u64,
     pub timestamp: u64,
     pub level: String,
     pub message: String,
@@ -43,31 +49,78 @@ const MAX_ENTRIES: usize = 3000;
 const MAX_CONTROLLER_RESPONSE_CHARS: usize = 2048;
 const REDACTED_VALUE: &str = "***";
 
+/// Bounded ring of recent entries plus the next sequence number. Keeping
+/// both behind one lock makes sequence order identical to insertion
+/// order, which is what the frontend merge relies on.
+#[derive(Default)]
+struct LogBuffer {
+    entries: VecDeque<LogEntry>,
+    next_seq: u64,
+}
+
+impl LogBuffer {
+    /// Assigns the next sequence, stores the entry (evicting the oldest
+    /// beyond the cap) and returns the stored copy for live emission, so
+    /// the emitted payload and the history snapshot always agree on `seq`.
+    fn push(&mut self, mut entry: LogEntry) -> LogEntry {
+        self.next_seq += 1;
+        entry.seq = self.next_seq;
+        self.entries.push_back(entry.clone());
+        while self.entries.len() > MAX_ENTRIES {
+            self.entries.pop_front();
+        }
+        entry
+    }
+
+    fn snapshot(&self) -> Vec<LogEntry> {
+        self.entries.iter().cloned().collect()
+    }
+}
+
 pub(crate) fn recent_entries(app: &AppHandle) -> Vec<LogEntry> {
-    app.state::<LogStreamState>()
-        .entries
-        .lock()
-        .map(|entries| entries.iter().cloned().collect())
+    app.try_state::<LogStreamState>()
+        .and_then(|state| state.buffer.lock().ok().map(|buffer| buffer.snapshot()))
         .unwrap_or_default()
 }
 
-fn record_entry(app: &AppHandle, entry: &LogEntry) {
+/// History pull for the logs page: everything recorded since process
+/// start (up to the ring cap), including entries emitted before the
+/// frontend listener mounted. The frontend subscribes first and buffers
+/// live events while this runs, then merges by `seq`, so nothing is
+/// lost or duplicated in the gap.
+#[tauri::command]
+pub fn log_history(app: AppHandle) -> Result<Vec<LogEntry>, crate::error::AppError> {
+    let state = app
+        .try_state::<LogStreamState>()
+        .ok_or_else(|| crate::error::AppError::internal("日志历史状态未初始化"))?;
+    let buffer = state
+        .buffer
+        .lock()
+        .map_err(|_| crate::error::AppError::internal("日志历史缓冲锁异常"))?;
+    Ok(buffer.snapshot())
+}
+
+/// Records `entry` in the history buffer and returns the stored copy
+/// (with its sequence) for emission. Without managed state (should not
+/// happen in the GUI process) the draft is returned unchanged so the
+/// live event still goes out.
+fn record_entry(app: &AppHandle, entry: LogEntry) -> LogEntry {
     let Some(state) = app.try_state::<LogStreamState>() else {
-        return;
+        return entry;
     };
-    let Ok(mut entries) = state.entries.lock() else {
-        return;
-    };
-    entries.push_back(entry.clone());
-    while entries.len() > MAX_ENTRIES {
-        entries.pop_front();
-    }
+    let recorded = state
+        .buffer
+        .lock()
+        .ok()
+        .map(|mut buffer| buffer.push(entry.clone()));
+    recorded.unwrap_or(entry)
 }
 
 /// Builds the logs-page entry for an application (non-Mihomo) log line.
 /// `message` must already be redacted by the caller.
 fn app_entry(level: &str, category: &str, message: &str, timestamp: u64) -> LogEntry {
     LogEntry {
+        seq: 0,
         timestamp,
         level: normalize_level(level),
         message: format!("[{category}] {message}"),
@@ -84,8 +137,7 @@ pub(crate) fn record_app_entry(
     message: &str,
     timestamp: u64,
 ) {
-    let entry = app_entry(level, category, message, timestamp);
-    record_entry(app, &entry);
+    let entry = record_entry(app, app_entry(level, category, message, timestamp));
     let _ = app.emit(EVENT, entry);
 }
 
@@ -490,12 +542,15 @@ async fn run(app: AppHandle) {
                         continue;
                     }
                     let level = normalize_level(&incoming.level);
-                    let entry = LogEntry {
-                        timestamp: now_millis(),
-                        level,
-                        message,
-                    };
-                    record_entry(&app, &entry);
+                    let entry = record_entry(
+                        &app,
+                        LogEntry {
+                            seq: 0,
+                            timestamp: now_millis(),
+                            level,
+                            message,
+                        },
+                    );
                     let _ = app.emit(EVENT, entry);
                 }
             }
@@ -506,7 +561,52 @@ async fn run(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{app_entry, normalize_level, redact_controller_response, redact_text};
+    use super::{
+        app_entry, normalize_level, redact_controller_response, redact_text, LogBuffer, LogEntry,
+        MAX_ENTRIES,
+    };
+
+    fn draft(message: &str) -> LogEntry {
+        LogEntry {
+            seq: 0,
+            timestamp: 0,
+            level: "INFO".to_string(),
+            message: message.to_string(),
+        }
+    }
+
+    #[test]
+    fn buffer_assigns_monotonic_sequences_starting_at_one() {
+        let mut buffer = LogBuffer::default();
+        let first = buffer.push(draft("early startup"));
+        let second = buffer.push(draft("gui startup"));
+        let third = buffer.push(draft("core started"));
+        assert_eq!((first.seq, second.seq, third.seq), (1, 2, 3));
+        // The emitted copy and the history snapshot agree on seq and order,
+        // which is what lets the frontend merge history with live events.
+        let snapshot = buffer.snapshot();
+        assert_eq!(
+            snapshot.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert_eq!(snapshot[0].message, "early startup");
+    }
+
+    #[test]
+    fn buffer_evicts_oldest_beyond_the_cap_without_reusing_sequences() {
+        let mut buffer = LogBuffer::default();
+        for index in 0..(MAX_ENTRIES + 5) {
+            buffer.push(draft(&format!("entry {index}")));
+        }
+        let snapshot = buffer.snapshot();
+        assert_eq!(snapshot.len(), MAX_ENTRIES);
+        assert_eq!(snapshot.first().unwrap().seq, 6);
+        assert_eq!(snapshot.first().unwrap().message, "entry 5");
+        assert_eq!(snapshot.last().unwrap().seq, (MAX_ENTRIES + 5) as u64);
+        // Sequences keep climbing after eviction, so a history pull can
+        // never resurrect an evicted seq the frontend already saw.
+        assert_eq!(buffer.push(draft("next")).seq, (MAX_ENTRIES + 6) as u64);
+    }
 
     #[test]
     fn app_entries_carry_the_category_prefix_and_normalized_level() {

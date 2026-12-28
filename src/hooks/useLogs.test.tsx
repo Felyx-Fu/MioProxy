@@ -1,10 +1,12 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { mihomoApi } from "../api/mihomo";
 import { logStore, type LogEntry } from "../stores/logStore";
 import { useLogs } from "./useLogs";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("../api/mihomo", () => ({ mihomoApi: { logHistory: vi.fn() } }));
 
 type Handler = (event: { payload: LogEntry }) => void;
 
@@ -12,13 +14,15 @@ const listenMock = vi.mocked(listen);
 let handler: Handler | undefined;
 let unlisten: ReturnType<typeof vi.fn>;
 
-function entry(message: string): LogEntry {
-  return { timestamp: 0, level: "INFO", message };
+function entry(message: string, seq?: number): LogEntry {
+  return { seq, timestamp: 0, level: "INFO", message };
 }
 
-function emit(message: string) {
-  act(() => handler?.({ payload: entry(message) }));
+function emit(message: string, seq?: number) {
+  act(() => handler?.({ payload: entry(message, seq) }));
 }
+
+const logHistoryMock = vi.mocked(mihomoApi.logHistory);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -30,6 +34,8 @@ beforeEach(() => {
     handler = callback;
     return Promise.resolve(unlisten);
   }) as never);
+  logHistoryMock.mockReset();
+  logHistoryMock.mockResolvedValue([]);
   logStore.setPaused(false);
   logStore.clear();
 });
@@ -100,4 +106,48 @@ it("counts buffered entries while paused once the batch flushes", async () => {
   act(() => vi.advanceTimersByTime(200));
   expect(result.current.bufferedCount).toBe(2);
   expect(result.current.frozenEntries).toEqual([]);
+});
+
+// Seq values are unique per test: the store's seen seqs survive clear().
+it("merges pulled history with live events buffered during the pull, deduping overlap", async () => {
+  let resolveHistory: (entries: LogEntry[]) => void = () => {};
+  logHistoryMock.mockReturnValue(new Promise<LogEntry[]>((resolve) => { resolveHistory = resolve; }));
+  const { result } = renderHook(() => useLogs());
+  await act(async () => {});
+
+  // Live events arriving while the pull is in flight: one already in the
+  // history snapshot (seq 200_002), one newer than it (seq 200_004).
+  emit("b", 200_002);
+  emit("d", 200_004);
+  act(() => vi.advanceTimersByTime(200));
+  // Held back until history lands, so ordering is settled in one merge.
+  expect(result.current.entries).toEqual([]);
+
+  await act(async () => {
+    resolveHistory([entry("a", 200_001), entry("b", 200_002), entry("c", 200_003)]);
+  });
+  expect(result.current.entries.map((e) => e.message)).toEqual(["a", "b", "c", "d"]);
+  expect(logHistoryMock).toHaveBeenCalledTimes(1);
+});
+
+it("still delivers live events when the history pull fails", async () => {
+  logHistoryMock.mockRejectedValue(new Error("bridge unavailable"));
+  const { result } = renderHook(() => useLogs());
+  await act(async () => {});
+
+  emit("live", 200_101);
+  act(() => vi.advanceTimersByTime(200));
+  expect(result.current.entries.map((e) => e.message)).toEqual(["live"]);
+});
+
+it("releases buffered live events if the history pull never settles", async () => {
+  logHistoryMock.mockReturnValue(new Promise<LogEntry[]>(() => {}));
+  const { result } = renderHook(() => useLogs());
+  await act(async () => {});
+
+  emit("live", 200_201);
+  act(() => vi.advanceTimersByTime(1999));
+  expect(result.current.entries).toEqual([]);
+  act(() => vi.advanceTimersByTime(1));
+  expect(result.current.entries.map((e) => e.message)).toEqual(["live"]);
 });

@@ -237,7 +237,7 @@ const logs: LogEntry[] = ([
   ["WARN", "High latency observed for AU-01: 228 ms"],
   ["ERROR", "Failed to connect to Unavailable Node"],
   ["INFO", "Application update check completed"],
-] as Array<[LogEntry["level"], string]>).map(([level, message], index) => ({ timestamp: FIXTURE_EPOCH_MS + index * 1_000, level, message }));
+] as Array<[LogEntry["level"], string]>).map(([level, message], index) => ({ seq: index + 1, timestamp: FIXTURE_EPOCH_MS + index * 1_000, level, message }));
 
 export type UiSmokeFixture = {
   id: string;

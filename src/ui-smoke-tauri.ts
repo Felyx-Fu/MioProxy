@@ -27,6 +27,7 @@ const READ_COMMANDS = new Set([
   "dns_get",
   "override_get",
   "config_preview",
+  "log_history",
 ]);
 
 function commandArgs(args?: InvokeArgs) {
@@ -137,6 +138,9 @@ export function installUiSmokeTauriMock(fixture: UiSmokeFixture, audit: UiSmokeA
         case "dns_get": return fixture.dns;
         case "override_get": return fixture.override;
         case "config_preview": return fixture.preview;
+        // Same entries emitUiSmokeEvents replays live; seq dedupe in the
+        // store keeps each one single, like the real history/live merge.
+        case "log_history": return fixture.logs;
       }
     }
 
