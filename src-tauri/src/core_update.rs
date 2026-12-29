@@ -607,7 +607,7 @@ async fn latest_release_at(
         return Err((error.user_message()).into());
     }
     let release = parse_release(&body.bytes).map_err(|detail| {
-        let mut error = GitHubReleaseError::invalid(detail);
+        let mut error = GitHubReleaseError::invalid(detail.message().to_string());
         error.evidence.request_id = request_id;
         error.user_message()
     })?;

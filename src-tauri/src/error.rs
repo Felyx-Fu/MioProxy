@@ -1,11 +1,11 @@
 //! Structured application errors crossing the Tauri command boundary.
 //!
-//! Internal modules historically return `Result<_, String>`; those strings are
-//! converted here so the frontend always receives `{ code, message }` and can
-//! classify by `code` instead of matching message text. The original message
-//! is preserved verbatim for logs and diagnostics. New code should construct
-//! the explicit variant (e.g. [`AppError::subscription`]) instead of relying
-//! on the legacy string classification in `From<String>`.
+//! Internal modules return [`AppResult`]; the frontend always receives
+//! `{ code, message }` and can classify by `code` instead of matching message
+//! text. The original message is preserved verbatim for logs and
+//! diagnostics. New code should construct the explicit variant (e.g.
+//! [`AppError::subscription`]) instead of relying on the legacy string
+//! classification in `From<String>`.
 
 use serde::ser::{SerializeMap, Serializer};
 use std::fmt;
@@ -32,33 +32,55 @@ pub enum AppError {
     Internal(String),
 }
 
+/// Message input for the category constructors: a plain string, or an
+/// existing [`AppError`] being re-categorized at a command boundary
+/// (its message is preserved, the category is replaced).
+pub trait IntoErrorMessage {
+    fn into_error_message(self) -> String;
+}
+impl IntoErrorMessage for String {
+    fn into_error_message(self) -> String {
+        self
+    }
+}
+impl IntoErrorMessage for &str {
+    fn into_error_message(self) -> String {
+        self.to_string()
+    }
+}
+impl IntoErrorMessage for AppError {
+    fn into_error_message(self) -> String {
+        self.message().to_string()
+    }
+}
+
 impl AppError {
-    pub fn config(message: impl Into<String>) -> Self {
-        Self::Config(message.into())
+    pub fn config(message: impl IntoErrorMessage) -> Self {
+        Self::Config(message.into_error_message())
     }
-    pub fn network(message: impl Into<String>) -> Self {
-        Self::Network(message.into())
+    pub fn network(message: impl IntoErrorMessage) -> Self {
+        Self::Network(message.into_error_message())
     }
-    pub fn core(message: impl Into<String>) -> Self {
-        Self::Core(message.into())
+    pub fn core(message: impl IntoErrorMessage) -> Self {
+        Self::Core(message.into_error_message())
     }
-    pub fn permission(message: impl Into<String>) -> Self {
-        Self::Permission(message.into())
+    pub fn permission(message: impl IntoErrorMessage) -> Self {
+        Self::Permission(message.into_error_message())
     }
-    pub fn subscription(message: impl Into<String>) -> Self {
-        Self::Subscription(message.into())
+    pub fn subscription(message: impl IntoErrorMessage) -> Self {
+        Self::Subscription(message.into_error_message())
     }
-    pub fn service(message: impl Into<String>) -> Self {
-        Self::Service(message.into())
+    pub fn service(message: impl IntoErrorMessage) -> Self {
+        Self::Service(message.into_error_message())
     }
-    pub fn update(message: impl Into<String>) -> Self {
-        Self::Update(message.into())
+    pub fn update(message: impl IntoErrorMessage) -> Self {
+        Self::Update(message.into_error_message())
     }
-    pub fn io(message: impl Into<String>) -> Self {
-        Self::Io(message.into())
+    pub fn io(message: impl IntoErrorMessage) -> Self {
+        Self::Io(message.into_error_message())
     }
-    pub fn internal(message: impl Into<String>) -> Self {
-        Self::Internal(message.into())
+    pub fn internal(message: impl IntoErrorMessage) -> Self {
+        Self::Internal(message.into_error_message())
     }
 
     /// Stable machine-readable category code sent to the frontend.
@@ -178,15 +200,6 @@ impl From<String> for AppError {
 impl From<&str> for AppError {
     fn from(message: &str) -> Self {
         Self::classify(message.to_string())
-    }
-}
-
-/// Transitional bridge while internal modules migrate off `Result<_, String>`
-/// in batches: not-yet-migrated callers can still `?` an `AppResult`.
-/// Removed once the last internal String signature is migrated.
-impl From<AppError> for String {
-    fn from(error: AppError) -> Self {
-        error.message().to_string()
     }
 }
 

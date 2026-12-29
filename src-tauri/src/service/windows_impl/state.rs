@@ -389,7 +389,7 @@ pub(crate) fn core_recovery_message(state: &CoreRecoveryState, now: u64) -> Opti
 pub(crate) fn read_core_recovery_state(
     data_dir: &Path,
     now: u64,
-) -> Result<(CoreRecoveryState, bool), String> {
+) -> crate::error::AppResult<(CoreRecoveryState, bool)> {
     let path = data_dir.join(CORE_RECOVERY_STATE_FILE);
     let Some(content) = config::read_text_file_at(&path, "读取 Service Core 恢复状态")?
     else {
@@ -402,14 +402,14 @@ pub(crate) fn read_core_recovery_state(
 pub(crate) fn persist_core_recovery_state(
     data_dir: &Path,
     state: &CoreRecoveryState,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     let path = data_dir.join(CORE_RECOVERY_STATE_FILE);
     if state.failure_count == 0 {
-        return config::remove_file(&path, "清理 Service Core 恢复状态").map_err(String::from);
+        return config::remove_file(&path, "清理 Service Core 恢复状态");
     }
     let bytes =
         serde_json::to_vec_pretty(&state.to_persisted()).map_err(|error| error.to_string())?;
-    write_atomic(&path, &bytes).map_err(String::from)
+    write_atomic(&path, &bytes)
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -427,15 +427,18 @@ pub(crate) fn persisted_managed_core_pid(app: &AppHandle) -> Option<u32> {
     let data_dir = app.path().app_data_dir().ok()?;
     read_persisted_service_core_pid_at(&data_dir)
 }
-pub(crate) fn persist_service_core_owner(data_dir: &Path, pid: u32) -> Result<(), String> {
+pub(crate) fn persist_service_core_owner(data_dir: &Path, pid: u32) -> crate::error::AppResult<()> {
     let bytes = serde_json::to_vec(&PersistedServiceCoreOwner {
         owner: "service".to_string(),
         pid,
     })
     .map_err(|error| error.to_string())?;
-    write_atomic(&data_dir.join(SERVICE_CORE_OWNER_FILE), &bytes).map_err(String::from)
+    write_atomic(&data_dir.join(SERVICE_CORE_OWNER_FILE), &bytes)
 }
-pub(crate) fn clear_service_core_owner_if_matches(data_dir: &Path, pid: u32) -> Result<(), String> {
+pub(crate) fn clear_service_core_owner_if_matches(
+    data_dir: &Path,
+    pid: u32,
+) -> crate::error::AppResult<()> {
     if read_persisted_service_core_pid_at(data_dir) == Some(pid) {
         config::remove_file(
             &data_dir.join(SERVICE_CORE_OWNER_FILE),
@@ -444,7 +447,7 @@ pub(crate) fn clear_service_core_owner_if_matches(data_dir: &Path, pid: u32) -> 
     }
     Ok(())
 }
-pub(crate) fn read_desired_core_state(data_dir: &Path) -> Result<bool, String> {
+pub(crate) fn read_desired_core_state(data_dir: &Path) -> crate::error::AppResult<bool> {
     let path = data_dir.join(CORE_STATE_FILE);
     let Some(content) = config::read_text_file_at(&path, "读取 Service Mihomo 期望状态")?
     else {

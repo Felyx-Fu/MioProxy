@@ -20,7 +20,7 @@ pub(crate) fn response_error(request_id: u64, error: String) -> ServiceResponse 
         data: None,
     }
 }
-pub(crate) fn server_attributes(data_dir: &Path) -> Result<SECURITY_ATTRIBUTES, String> {
+pub(crate) fn server_attributes(data_dir: &Path) -> crate::error::AppResult<SECURITY_ATTRIBUTES> {
     #[cfg(test)]
     let _ = data_dir;
     #[cfg(test)]
@@ -29,7 +29,11 @@ pub(crate) fn server_attributes(data_dir: &Path) -> Result<SECURITY_ATTRIBUTES, 
     let sid = {
         let sid_path = data_dir.join(USER_SID_FILE);
         let sid = config::read_text_file_at(&sid_path, "读取 Service 安装用户身份")?
-            .ok_or_else(|| "读取 Service 安装用户身份失败：文件不存在".to_string())?
+            .ok_or_else(|| {
+                crate::error::AppError::from(
+                    "读取 Service 安装用户身份失败：文件不存在".to_string(),
+                )
+            })?
             .trim()
             .to_string();
         validate_sid(&sid)?
@@ -46,7 +50,7 @@ pub(crate) fn server_attributes(data_dir: &Path) -> Result<SECURITY_ATTRIBUTES, 
         )
     };
     if converted == 0 {
-        return Err("创建 Service IPC 安全描述符失败".to_string());
+        return Err(("创建 Service IPC 安全描述符失败".to_string()).into());
     }
     Ok(SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -54,7 +58,10 @@ pub(crate) fn server_attributes(data_dir: &Path) -> Result<SECURITY_ATTRIBUTES, 
         bInheritHandle: 0,
     })
 }
-pub(crate) fn create_server(first: bool, data_dir: &Path) -> Result<NamedPipeServer, String> {
+pub(crate) fn create_server(
+    first: bool,
+    data_dir: &Path,
+) -> crate::error::AppResult<NamedPipeServer> {
     let mut options = ServerOptions::new();
     options
         .first_pipe_instance(first)
@@ -68,7 +75,7 @@ pub(crate) fn create_server(first: bool, data_dir: &Path) -> Result<NamedPipeSer
             &mut attributes as *mut SECURITY_ATTRIBUTES as *mut std::ffi::c_void,
         )
     }
-    .map_err(|e| format!("创建 Service IPC 管道失败：{e}"));
+    .map_err(|e| crate::error::AppError::from(format!("创建 Service IPC 管道失败：{e}")));
     if !attributes.lpSecurityDescriptor.is_null() {
         unsafe {
             let _ = windows_sys::Win32::Foundation::LocalFree(attributes.lpSecurityDescriptor);
@@ -77,7 +84,9 @@ pub(crate) fn create_server(first: bool, data_dir: &Path) -> Result<NamedPipeSer
     server
 }
 pub(crate) const MAX_REQUEST_BYTES: usize = 64 * 1024;
-pub(crate) async fn read_request_line(server: &mut NamedPipeServer) -> Result<String, String> {
+pub(crate) async fn read_request_line(
+    server: &mut NamedPipeServer,
+) -> crate::error::AppResult<String> {
     let mut request = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     loop {
@@ -91,20 +100,21 @@ pub(crate) async fn read_request_line(server: &mut NamedPipeServer) -> Result<St
         let newline = chunk[..read].iter().position(|byte| *byte == b'\n');
         let take = newline.map_or(read, |index| index + 1);
         if request.len() + take > MAX_REQUEST_BYTES {
-            return Err("Service 请求超过大小限制".to_string());
+            return Err(("Service 请求超过大小限制".to_string()).into());
         }
         request.extend_from_slice(&chunk[..take]);
         if newline.is_some() {
             break;
         }
     }
-    String::from_utf8(request).map_err(|e| format!("Service 请求不是 UTF-8：{e}"))
+    String::from_utf8(request)
+        .map_err(|e| crate::error::AppError::from(format!("Service 请求不是 UTF-8：{e}")))
 }
 pub(crate) async fn handle_client(
     mut server: NamedPipeServer,
     runtime: &ServiceRuntime,
     expected_token: &str,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     let line = read_request_line(&mut server).await?;
     let request = match serde_json::from_str::<ServiceRequest>(&line) {
         Ok(request) => request,
@@ -141,7 +151,7 @@ pub(crate) async fn handle_client(
     } else {
         match runtime.handle(request.command).await {
             Ok(data) => response_ok(request.request_id, data),
-            Err(error) => response_error(request.request_id, error),
+            Err(error) => response_error(request.request_id, error.message().to_string()),
         }
     };
     let line = serde_json::to_string(&response).map_err(|e| e.to_string())? + "\n";
@@ -149,13 +159,16 @@ pub(crate) async fn handle_client(
         .write_all(line.as_bytes())
         .await
         .map_err(|e| format!("发送 Service 响应失败：{e}"))?;
-    server.flush().await.map_err(|e| e.to_string())
+    server
+        .flush()
+        .await
+        .map_err(|e| crate::error::AppError::from(e.to_string()))
 }
 pub(crate) async fn create_server_until_ready(
     first: bool,
     data_dir: &Path,
     shutdown: &mut watch::Receiver<bool>,
-) -> Result<Option<NamedPipeServer>, String> {
+) -> crate::error::AppResult<Option<NamedPipeServer>> {
     loop {
         match create_server(first, data_dir) {
             Ok(server) => return Ok(Some(server)),
@@ -177,12 +190,12 @@ pub async fn run_service_daemon(
     data_dir: PathBuf,
     mihomo_path: PathBuf,
     mut shutdown: watch::Receiver<bool>,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     mihomo::initialize_secret(&data_dir)?;
     let expected_token = ensure_token(&data_dir)?;
     let runtime = Arc::new(ServiceRuntime::new(data_dir, mihomo_path)?);
     if let Err(error) = runtime.recover().await {
-        runtime.set_recovery_error(error)?;
+        runtime.set_recovery_error(error.message().to_string())?;
     }
     runtime.ensure_desired_core_ready().await;
     let monitor = tokio::spawn(runtime.clone().monitor(shutdown.clone()));
@@ -210,7 +223,10 @@ pub async fn run_service_daemon(
     monitor.abort();
     shutdown_result
 }
-pub async fn run_service_console(data_dir: PathBuf, mihomo_path: PathBuf) -> Result<(), String> {
+pub async fn run_service_console(
+    data_dir: PathBuf,
+    mihomo_path: PathBuf,
+) -> crate::error::AppResult<()> {
     let (sender, receiver) = watch::channel(false);
     tokio::spawn(async move {
         let _ = tokio::signal::ctrl_c().await;
@@ -219,7 +235,7 @@ pub async fn run_service_console(data_dir: PathBuf, mihomo_path: PathBuf) -> Res
     run_service_daemon(data_dir, mihomo_path, receiver).await
 }
 /// Developer/validation helper. The normal product UI never calls this.
-pub fn port_diagnostics(port: u16) -> Result<Value, String> {
+pub fn port_diagnostics(port: u16) -> crate::error::AppResult<Value> {
     serde_json::to_value(config::windows_tcp_listener_diagnostics(port, None)?)
-        .map_err(|error| error.to_string())
+        .map_err(|error| crate::error::AppError::from(error.to_string()))
 }

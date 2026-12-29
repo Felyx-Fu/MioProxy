@@ -37,10 +37,10 @@ pub(crate) struct JobGuard {
 unsafe impl Send for JobGuard {}
 unsafe impl Sync for JobGuard {}
 impl JobGuard {
-    pub(crate) fn new() -> Result<Self, String> {
+    pub(crate) fn new() -> crate::error::AppResult<Self> {
         let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if handle.is_null() {
-            return Err("创建 Mihomo Job Object 失败".to_string());
+            return Err(("创建 Mihomo Job Object 失败".to_string()).into());
         }
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -54,19 +54,19 @@ impl JobGuard {
         };
         if configured == 0 {
             unsafe { CloseHandle(handle) };
-            return Err("配置 Mihomo Job Object 失败".to_string());
+            return Err(("配置 Mihomo Job Object 失败".to_string()).into());
         }
         Ok(Self { handle })
     }
-    pub(crate) fn assign(&self, process_id: u32) -> Result<(), String> {
+    pub(crate) fn assign(&self, process_id: u32) -> crate::error::AppResult<()> {
         let process = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, process_id) };
         if process.is_null() {
-            return Err("打开 Mihomo 进程失败，无法绑定 Job Object".to_string());
+            return Err(("打开 Mihomo 进程失败，无法绑定 Job Object".to_string()).into());
         }
         let assigned = unsafe { AssignProcessToJobObject(self.handle, process) };
         unsafe { CloseHandle(process) };
         if assigned == 0 {
-            return Err("绑定 Mihomo Job Object 失败".to_string());
+            return Err(("绑定 Mihomo Job Object 失败".to_string()).into());
         }
         Ok(())
     }
@@ -76,7 +76,7 @@ impl Drop for JobGuard {
         unsafe { CloseHandle(self.handle) };
     }
 }
-pub(crate) fn ensure_token(data_dir: &Path) -> Result<String, String> {
+pub(crate) fn ensure_token(data_dir: &Path) -> crate::error::AppResult<String> {
     fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
     let path = token_path(data_dir);
     if let Some(token) = config::read_text_file_at(&path, "读取 Service 令牌")? {
@@ -93,13 +93,13 @@ pub(crate) fn ensure_token(data_dir: &Path) -> Result<String, String> {
 pub(crate) fn sid_to_string(
     sid: windows_sys::Win32::Security::PSID,
     label: &str,
-) -> Result<String, String> {
+) -> crate::error::AppResult<String> {
     if sid.is_null() {
-        return Err(format!("{label}为空"));
+        return Err((format!("{label}为空")).into());
     }
     let mut sid_text = std::ptr::null_mut();
     if unsafe { ConvertSidToStringSidW(sid, &mut sid_text) } == 0 {
-        return Err(format!("格式化{label}失败"));
+        return Err((format!("格式化{label}失败")).into());
     }
     let mut length = 0;
     unsafe {
@@ -113,13 +113,14 @@ pub(crate) fn sid_to_string(
     }
     Ok(sid)
 }
-pub(crate) fn current_process_user_sid() -> Result<String, String> {
+pub(crate) fn current_process_user_sid() -> crate::error::AppResult<String> {
     let mut token = std::ptr::null_mut();
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return Err(format!(
+        return Err((format!(
             "读取 Service 安装用户令牌失败：{}",
             io::Error::last_os_error()
-        ));
+        ))
+        .into());
     }
     let mut required_length = 0;
     let queried = unsafe {
@@ -133,7 +134,7 @@ pub(crate) fn current_process_user_sid() -> Result<String, String> {
     };
     if queried != 0 || required_length == 0 {
         unsafe { CloseHandle(token) };
-        return Err("读取 Service 安装用户 SID 大小失败".to_string());
+        return Err(("读取 Service 安装用户 SID 大小失败".to_string()).into());
     }
     let mut buffer = vec![0u8; required_length as usize];
     let result = if unsafe {
@@ -146,10 +147,11 @@ pub(crate) fn current_process_user_sid() -> Result<String, String> {
         )
     } == 0
     {
-        Err(format!(
+        Err((format!(
             "读取 Service 安装用户 SID 失败：{}",
             io::Error::last_os_error()
         ))
+        .into())
     } else {
         let token_user = unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) };
         sid_to_string(token_user.User.Sid, "Service 安装用户 SID")
@@ -157,35 +159,42 @@ pub(crate) fn current_process_user_sid() -> Result<String, String> {
     unsafe { CloseHandle(token) };
     result
 }
-pub(crate) fn validate_sid(raw: &str) -> Result<String, String> {
+pub(crate) fn validate_sid(raw: &str) -> crate::error::AppResult<String> {
     let sid = raw.trim();
     if !sid.starts_with("S-")
         || sid
             .chars()
             .any(|character| !character.is_ascii_alphanumeric() && character != '-')
     {
-        return Err("Service 安装用户 SID 无效".to_string());
+        return Err(("Service 安装用户 SID 无效".to_string()).into());
     }
     Ok(sid.to_string())
 }
-pub fn ensure_install_user_sid(data_dir: &Path, explicit_sid: Option<&str>) -> Result<(), String> {
+pub fn ensure_install_user_sid(
+    data_dir: &Path,
+    explicit_sid: Option<&str>,
+) -> crate::error::AppResult<()> {
     let sid = match explicit_sid {
         Some(sid) => validate_sid(sid)?,
         None => current_process_user_sid()?,
     };
     write_atomic(&data_dir.join(USER_SID_FILE), sid.as_bytes())
-        .map_err(|e| format!("保存 Service 安装用户身份失败：{e}"))
+        .map_err(|e| crate::error::AppError::from(format!("保存 Service 安装用户身份失败：{e}")))
 }
-pub fn ensure_install_token(data_dir: &Path) -> Result<(), String> {
+pub fn ensure_install_token(data_dir: &Path) -> crate::error::AppResult<()> {
     ensure_token(data_dir).map(|_| ())
 }
-pub(crate) fn client_token(app: &AppHandle) -> Result<String, String> {
+pub(crate) fn client_token(app: &AppHandle) -> crate::error::AppResult<String> {
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let path = token_path(&data_dir);
     config::read_text_file_at(&path, "读取 Service 令牌")?
         .map(|token| token.trim().to_string())
         .filter(|token| !token.is_empty())
-        .ok_or_else(|| "MioProxy Service 令牌不存在，请先启动或安装 Service".to_string())
+        .ok_or_else(|| {
+            crate::error::AppError::from(
+                "MioProxy Service 令牌不存在，请先启动或安装 Service".to_string(),
+            )
+        })
 }
 pub(crate) fn is_pipe_missing(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(2 | 3))
@@ -200,7 +209,7 @@ pub(crate) fn pipe_name() -> String {
     }
     PIPE_NAME.to_string()
 }
-pub(crate) fn service_is_installed() -> Result<bool, String> {
+pub(crate) fn service_is_installed() -> crate::error::AppResult<bool> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|error| format!("查询 MioProxy Service 失败：{error}"))?;
     match manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS) {
@@ -208,10 +217,10 @@ pub(crate) fn service_is_installed() -> Result<bool, String> {
         Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => {
             Ok(false)
         }
-        Err(error) => Err(format!("查询 MioProxy Service 失败：{error}")),
+        Err(error) => Err((format!("查询 MioProxy Service 失败：{error}")).into()),
     }
 }
-pub(crate) fn installed_service_state() -> Result<Option<ServiceState>, String> {
+pub(crate) fn installed_service_state() -> crate::error::AppResult<Option<ServiceState>> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|error| format!("查询 MioProxy Service 状态失败：{error}"))?;
     let service = match manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS) {
@@ -219,12 +228,14 @@ pub(crate) fn installed_service_state() -> Result<Option<ServiceState>, String> 
         Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => {
             return Ok(None);
         }
-        Err(error) => return Err(format!("查询 MioProxy Service 状态失败：{error}")),
+        Err(error) => return Err((format!("查询 MioProxy Service 状态失败：{error}")).into()),
     };
     service
         .query_status()
         .map(|status| Some(status.current_state))
-        .map_err(|error| format!("查询 MioProxy Service 状态失败：{error}"))
+        .map_err(|error| {
+            crate::error::AppError::from(format!("查询 MioProxy Service 状态失败：{error}"))
+        })
 }
 pub(crate) fn project_scm_state(state: Option<ServiceState>) -> ServiceProjectionState {
     match state {
@@ -238,7 +249,7 @@ pub(crate) fn project_scm_state(state: Option<ServiceState>) -> ServiceProjectio
     }
 }
 #[cfg(not(test))]
-pub(crate) fn service_process_id() -> Result<Option<u32>, String> {
+pub(crate) fn service_process_id() -> crate::error::AppResult<Option<u32>> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|error| format!("查询 MioProxy Service 失败：{error}"))?;
     let service = manager
@@ -247,24 +258,27 @@ pub(crate) fn service_process_id() -> Result<Option<u32>, String> {
     service
         .query_status()
         .map(|status| status.process_id)
-        .map_err(|error| format!("查询 MioProxy Service 进程失败：{error}"))
+        .map_err(|error| {
+            crate::error::AppError::from(format!("查询 MioProxy Service 进程失败：{error}"))
+        })
 }
 #[cfg(not(test))]
-pub(crate) fn verify_service_pipe(client: &NamedPipeClient) -> Result<(), String> {
+pub(crate) fn verify_service_pipe(client: &NamedPipeClient) -> crate::error::AppResult<()> {
     let mut server_pid = 0;
     let ok = unsafe { GetNamedPipeServerProcessId(client.as_raw_handle(), &mut server_pid) };
     if ok == 0 {
-        return Err("无法确认 MioProxy Service IPC 服务端身份".to_string());
+        return Err(("无法确认 MioProxy Service IPC 服务端身份".to_string()).into());
     }
-    let expected_pid =
-        service_process_id()?.ok_or_else(|| "MioProxy Service 当前没有运行进程".to_string())?;
+    let expected_pid = service_process_id()?.ok_or_else(|| {
+        crate::error::AppError::from("MioProxy Service 当前没有运行进程".to_string())
+    })?;
     if server_pid != expected_pid {
-        return Err("MioProxy Service IPC 服务端身份不匹配".to_string());
+        return Err(("MioProxy Service IPC 服务端身份不匹配".to_string()).into());
     }
     Ok(())
 }
 #[cfg(test)]
-pub(crate) fn verify_service_pipe(_client: &NamedPipeClient) -> Result<(), String> {
+pub(crate) fn verify_service_pipe(_client: &NamedPipeClient) -> crate::error::AppResult<()> {
     Ok(())
 }
 pub(crate) async fn open_client() -> Result<NamedPipeClient, io::Error> {
@@ -346,23 +360,23 @@ pub(crate) fn classify_update_service_error(
         _ => Err(error),
     }
 }
-pub(crate) fn ensure_update_ownership(ownership_conflict: bool) -> Result<(), String> {
+pub(crate) fn ensure_update_ownership(ownership_conflict: bool) -> crate::error::AppResult<()> {
     if ownership_conflict {
-        Err("MioProxy Service 检测到外部 Controller/Core 所有权冲突，拒绝更新".to_string())
+        Err(("MioProxy Service 检测到外部 Controller/Core 所有权冲突，拒绝更新".to_string()).into())
     } else {
         Ok(())
     }
 }
 pub(crate) fn update_scm_snapshot_status(
     state: Option<ServiceState>,
-) -> Result<Option<UpdateServiceStatus>, String> {
+) -> crate::error::AppResult<Option<UpdateServiceStatus>> {
     match state {
         None => Ok(Some(UpdateServiceStatus::NotInstalled)),
         Some(ServiceState::Stopped) => Ok(Some(UpdateServiceStatus::Stopped)),
         Some(ServiceState::Running) => Ok(None),
-        Some(state) => Err(format!(
-            "MioProxy Service 处于 {state:?}，拒绝生成更新运行时快照"
-        )),
+        Some(state) => {
+            Err((format!("MioProxy Service 处于 {state:?}，拒绝生成更新运行时快照")).into())
+        }
     }
 }
 pub(crate) fn response_error_connectivity(error: &str) -> ServiceConnectivity {
@@ -407,7 +421,11 @@ pub(crate) async fn try_request_classified(
         )
     })?;
     let token = client_token(app).map_err(|error| {
-        classified_error(ServiceConnectivity::AuthenticationFailure, false, error)
+        classified_error(
+            ServiceConnectivity::AuthenticationFailure,
+            false,
+            error.message().to_string(),
+        )
     })?;
     let request = ServiceRequest {
         request_id,
@@ -532,12 +550,12 @@ pub(crate) async fn try_request_classified(
 pub(crate) async fn try_request(
     app: &AppHandle,
     command: ServiceCommand,
-) -> Result<Option<ServiceResponse>, String> {
+) -> crate::error::AppResult<Option<ServiceResponse>> {
     let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
     match try_request_classified(app, command, request_id).await {
         Ok(result) => Ok(result),
         Err(error) if error.connectivity == ServiceConnectivity::NotInstalled => Ok(None),
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err((error.to_string()).into()),
     }
 }
 pub(crate) fn is_optional_ipc_transport_error(error: &str) -> bool {
@@ -556,27 +574,31 @@ pub(crate) fn is_optional_ipc_transport_error(error: &str) -> bool {
 pub(crate) async fn optional_request(
     app: &AppHandle,
     command: ServiceCommand,
-) -> Result<Option<ServiceResponse>, String> {
+) -> crate::error::AppResult<Option<ServiceResponse>> {
     match try_request(app, command).await {
         Err(error) if is_optional_ipc_transport_error(&error) => Ok(None),
         result => result,
     }
 }
-pub(crate) fn data<T: for<'de> Deserialize<'de>>(response: ServiceResponse) -> Result<T, String> {
+pub(crate) fn data<T: for<'de> Deserialize<'de>>(
+    response: ServiceResponse,
+) -> crate::error::AppResult<T> {
     serde_json::from_value(
         response
             .data
-            .ok_or_else(|| "Service 响应缺少数据".to_string())?,
+            .ok_or_else(|| crate::error::AppError::from("Service 响应缺少数据".to_string()))?,
     )
-    .map_err(|e| format!("Service 响应数据无效：{e}"))
+    .map_err(|e| crate::error::AppError::from(format!("Service 响应数据无效：{e}")))
 }
-pub(crate) async fn service_status(app: AppHandle) -> Result<ServiceConnectionStatus, String> {
+pub(crate) async fn service_status(
+    app: AppHandle,
+) -> crate::error::AppResult<ServiceConnectionStatus> {
     let scm_state = match installed_service_state() {
         Ok(state) => state,
         Err(error) => {
             return Ok(ServiceConnectionStatus::disconnected(
                 ServiceProjectionState::Error,
-                Some(error),
+                Some(error.message().to_string()),
                 false,
             ));
         }
@@ -660,7 +682,7 @@ pub(crate) async fn service_status(app: AppHandle) -> Result<ServiceConnectionSt
         Err(error) => {
             return Ok(ServiceConnectionStatus::disconnected(
                 ServiceProjectionState::Error,
-                Some(error),
+                Some(error.message().to_string()),
                 false,
             ));
         }
@@ -685,7 +707,7 @@ pub(crate) async fn service_status(app: AppHandle) -> Result<ServiceConnectionSt
 }
 pub(crate) async fn service_tun_status(
     app: &AppHandle,
-) -> Result<Option<crate::tun::TunStatusSnapshot>, String> {
+) -> crate::error::AppResult<Option<crate::tun::TunStatusSnapshot>> {
     match try_request_classified(
         app,
         ServiceCommand::Status,
@@ -710,30 +732,32 @@ pub(crate) async fn service_tun_status(
         {
             Ok(Some(unavailable_tun_snapshot(false, error.to_string())))
         }
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err((error.to_string()).into()),
     }
 }
 pub(crate) async fn request_core(
     app: &AppHandle,
     command: ServiceCommand,
-) -> Result<Option<crate::mihomo::CoreStatus>, String> {
+) -> crate::error::AppResult<Option<crate::mihomo::CoreStatus>> {
     let Some(response) = try_request(app, command).await? else {
         return Ok(None);
     };
     data(response).map(Some)
 }
 #[cfg(feature = "validation-fault-injection")]
-pub(crate) async fn validation_crash_managed_core(app: AppHandle) -> Result<Value, String> {
+pub(crate) async fn validation_crash_managed_core(
+    app: AppHandle,
+) -> crate::error::AppResult<Value> {
     let Some(response) = try_request(&app, ServiceCommand::ValidationCrashManagedCore).await?
     else {
-        return Err("MioProxy Service IPC 不可用，无法注入受管 Mihomo 故障".to_string());
+        return Err(("MioProxy Service IPC 不可用，无法注入受管 Mihomo 故障".to_string()).into());
     };
     Ok(response.data.unwrap_or(Value::Null))
 }
 pub(crate) async fn request_core_update(
     app: &AppHandle,
     command: ServiceCommand,
-) -> Result<Option<crate::core_update::CoreUpdateStatus>, String> {
+) -> crate::error::AppResult<Option<crate::core_update::CoreUpdateStatus>> {
     let Some(response) = try_request(app, command).await? else {
         return Ok(None);
     };
@@ -741,7 +765,7 @@ pub(crate) async fn request_core_update(
 }
 pub(crate) async fn request_service_status(
     app: &AppHandle,
-) -> Result<Option<ServiceStatusData>, String> {
+) -> crate::error::AppResult<Option<ServiceStatusData>> {
     let Some(response) = optional_request(app, ServiceCommand::Status).await? else {
         return Ok(None);
     };
@@ -749,7 +773,7 @@ pub(crate) async fn request_service_status(
 }
 pub(crate) async fn request_service_status_for_update(
     app: &AppHandle,
-) -> Result<UpdateServiceStatus, String> {
+) -> crate::error::AppResult<UpdateServiceStatus> {
     if let Some(status) = update_scm_snapshot_status(installed_service_state()?)? {
         return Ok(status);
     }
@@ -766,10 +790,11 @@ pub(crate) async fn request_service_status_for_update(
             Ok(UpdateServiceStatus::Running(Box::new(status)))
         }
         Ok(None) => Ok(UpdateServiceStatus::NotInstalled),
-        Err(error) => classify_update_service_error(error).map_err(|error| error.to_string()),
+        Err(error) => classify_update_service_error(error)
+            .map_err(|error| crate::error::AppError::from(error.to_string())),
     }
 }
-pub(crate) async fn request_reload(app: &AppHandle) -> Result<Option<Value>, String> {
+pub(crate) async fn request_reload(app: &AppHandle) -> crate::error::AppResult<Option<Value>> {
     let Some(response) = optional_request(app, ServiceCommand::Reload).await? else {
         return Ok(None);
     };
@@ -778,7 +803,7 @@ pub(crate) async fn request_reload(app: &AppHandle) -> Result<Option<Value>, Str
 pub(crate) async fn request_apply_profile(
     app: &AppHandle,
     profile_id: &str,
-) -> Result<Option<crate::config::ConfigApplyResult>, String> {
+) -> crate::error::AppResult<Option<crate::config::ConfigApplyResult>> {
     let Some(response) = optional_request(
         app,
         ServiceCommand::ApplyProfile {
@@ -880,7 +905,7 @@ pub(crate) async fn request_tun(
     enabled: bool,
     profile_id: Option<String>,
     system_proxy_enabled: bool,
-) -> Result<Option<crate::tun::TunStatusSnapshot>, String> {
+) -> crate::error::AppResult<Option<crate::tun::TunStatusSnapshot>> {
     if let Some(message) = crate::tun::foreign_tun_conflict()? {
         return Ok(Some(external_tun_snapshot(enabled, message)));
     }
@@ -950,7 +975,7 @@ pub(crate) async fn request_tun(
                 )));
             }
             crate::reconciliation::ReconcileDecision::Fail(connectivity) => {
-                return Err(format!("MioProxy Service TUN 操作失败（{connectivity:?}）"));
+                return Err((format!("MioProxy Service TUN 操作失败（{connectivity:?}）")).into());
             }
             crate::reconciliation::ReconcileDecision::IssueMutation => {
                 let command = ServiceCommand::TunSetEnabled {
@@ -991,7 +1016,7 @@ pub(crate) async fn request_tun(
                             generation,
                             crate::reconciliation::MutationOutcome::DeterministicFailure,
                         );
-                        return Err(error.to_string());
+                        return Err((error.to_string()).into());
                     }
                     Err(error) if error.request_written => {
                         let _ = reconciler.record_mutation(
@@ -1022,7 +1047,7 @@ pub(crate) async fn request_tun(
                             generation,
                             crate::reconciliation::MutationOutcome::DeterministicFailure,
                         );
-                        return Err(error.to_string());
+                        return Err((error.to_string()).into());
                     }
                 }
             }
@@ -1054,7 +1079,7 @@ pub(crate) async fn request_tun(
     );
     Ok(Some(snapshot))
 }
-pub(crate) async fn restore_for_lifecycle(app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn restore_for_lifecycle(app: &AppHandle) -> crate::error::AppResult<()> {
     let installed = match service_is_installed() {
         Ok(installed) => installed,
         Err(error) => {

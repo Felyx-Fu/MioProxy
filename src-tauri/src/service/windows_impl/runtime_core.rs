@@ -1,7 +1,7 @@
 use super::*;
 
 impl ServiceRuntime {
-    pub(crate) async fn start(&self) -> Result<crate::mihomo::CoreStatus, String> {
+    pub(crate) async fn start(&self) -> crate::error::AppResult<crate::mihomo::CoreStatus> {
         let _transition = self.core_transition.lock().await;
         self.clear_controller_grace()?;
         self.reset_core_recovery()?;
@@ -20,7 +20,7 @@ impl ServiceRuntime {
     }
     pub(crate) async fn automatic_start_locked(
         &self,
-    ) -> Result<Option<crate::mihomo::CoreStatus>, String> {
+    ) -> crate::error::AppResult<Option<crate::mihomo::CoreStatus>> {
         if !self.recovery_can_attempt(recovery_now())? {
             return Ok(None);
         }
@@ -42,7 +42,7 @@ impl ServiceRuntime {
             }
         }
     }
-    pub(crate) async fn start_inner(&self) -> Result<crate::mihomo::CoreStatus, String> {
+    pub(crate) async fn start_inner(&self) -> crate::error::AppResult<crate::mihomo::CoreStatus> {
         self.set_desired_core_running(true)?;
         if let Some(managed_pid) = self.managed_core_pid()? {
             let (mixed_port, _) = self.runtime_config()?;
@@ -71,10 +71,11 @@ impl ServiceRuntime {
         let _ = self.refresh_outbound_compatibility();
         self.default_config()?;
         if !self.mihomo_path.exists() {
-            return Err(format!(
+            return Err((format!(
                 "找不到 Service 使用的 Mihomo：{}",
                 self.mihomo_path.display()
-            ));
+            ))
+            .into());
         }
         let config_path = self.config_path();
         let bundled_geodata_dirs = crate::geodata::bundled_search_dirs(&self.mihomo_path);
@@ -108,7 +109,7 @@ impl ServiceRuntime {
                     &config_path,
                 ) {
                     let restore_error = replacement.restore().err();
-                    return Err(match restore_error {
+                    return Err((match restore_error {
                         Some(restore_error) => format!(
                             "Mihomo 启动前配置校验失败（{}），已保留当前 Runtime；geodata 回滚失败：{restore_error}；重试错误：{retry_error}",
                             crate::geodata::validation_category(&retry_error)
@@ -117,13 +118,14 @@ impl ServiceRuntime {
                             "Mihomo 启动前配置校验失败（{}），已保留当前 Runtime：{retry_error}",
                             crate::geodata::validation_category(&retry_error)
                         ),
-                    });
+                    }).into());
                 }
             } else {
-                return Err(format!(
+                return Err((format!(
                     "Mihomo 启动前配置校验失败（{}）：{error}",
                     crate::geodata::validation_category(&error)
-                ));
+                ))
+                .into());
             }
         }
         let mut minimum_mixed_port = None;
@@ -157,7 +159,7 @@ impl ServiceRuntime {
             if let Err(error) = persist_service_core_owner(&self.data_dir, managed_pid) {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("保存 Service Core owner 失败：{error}"));
+                return Err((format!("保存 Service Core owner 失败：{error}")).into());
             }
             let _ = self.set_core_recovery_message(None);
             match self.child.lock() {
@@ -167,7 +169,7 @@ impl ServiceRuntime {
                     let mut child = child;
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("Service Mihomo 状态锁异常".to_string());
+                    return Err(("Service Mihomo 状态锁异常".to_string()).into());
                 }
             }
             let mut runtime_state_error = None;
@@ -191,7 +193,7 @@ impl ServiceRuntime {
             minimum_mixed_port = mixed_port.checked_add(1);
         }
         let _ = self.set_core_recovery_message(Some(last_error.clone()));
-        Err(last_error)
+        Err(last_error.into())
     }
     pub(crate) async fn ensure_desired_core_ready(&self) {
         let _transition = self.core_transition.lock().await;
@@ -206,7 +208,7 @@ impl ServiceRuntime {
         }
         self.monitor_core_once_locked().await;
     }
-    pub(crate) async fn stop(&self) -> Result<crate::mihomo::CoreStatus, String> {
+    pub(crate) async fn stop(&self) -> crate::error::AppResult<crate::mihomo::CoreStatus> {
         let _transition = self.core_transition.lock().await;
         self.clear_controller_grace()?;
         self.reset_core_recovery()?;
@@ -214,7 +216,7 @@ impl ServiceRuntime {
         self.clear_pending_tun_restore()?;
         self.stop_inner().await
     }
-    pub(crate) async fn stop_inner(&self) -> Result<crate::mihomo::CoreStatus, String> {
+    pub(crate) async fn stop_inner(&self) -> crate::error::AppResult<crate::mihomo::CoreStatus> {
         self.set_desired_core_running(false)?;
         self.set_core_recovery_message(None)?;
         let owns_core = self.owns_core()?;
@@ -236,28 +238,29 @@ impl ServiceRuntime {
                 clear_service_core_owner_if_matches(&self.data_dir, managed_pid)?;
             }
         } else if mihomo::is_running().await {
-            return Err("当前 Mihomo 不是 MioProxy Service 管理，拒绝停止外部进程".to_string());
+            return Err(
+                ("当前 Mihomo 不是 MioProxy Service 管理，拒绝停止外部进程".to_string()).into(),
+            );
         }
         self.core_status().await
     }
-    pub(crate) async fn reload(&self) -> Result<Value, String> {
+    pub(crate) async fn reload(&self) -> crate::error::AppResult<Value> {
         if !self.owns_core()? {
-            return Err("Service 当前没有拥有 Mihomo，拒绝重载".to_string());
+            return Err(("Service 当前没有拥有 Mihomo，拒绝重载".to_string()).into());
         }
         mihomo::api_put(
             "/configs?force=true",
             json!({ "path": config::mihomo_path_string(&self.config_path()) }),
         )
         .await
-        .map_err(String::from)
     }
     pub(crate) async fn apply_profile(
         &self,
         profile_id: &str,
-    ) -> Result<crate::config::ConfigApplyResult, String> {
+    ) -> crate::error::AppResult<crate::config::ConfigApplyResult> {
         let _registry = crate::profiles::lock_registry().await;
         if !self.owned_core_ready().await? {
-            return Err("Service Core 尚未 Ready，拒绝应用配置".to_string());
+            return Err(("Service Core 尚未 Ready，拒绝应用配置".to_string()).into());
         }
         let built = config::build_value_at(&self.data_dir, profile_id)?;
         let profile_name = built.profile.name.clone();
@@ -267,7 +270,11 @@ impl ServiceRuntime {
         let candidate = config::candidate_path_at(&self.data_dir);
         let stable = self.config_path();
         let previous_stable = config::read_text_file_at(&stable, "读取当前 Runtime 配置")?
-            .ok_or_else(|| "当前 Runtime 配置不存在，拒绝无回滚点应用 Profile".to_string())?;
+            .ok_or_else(|| {
+                crate::error::AppError::from(
+                    "当前 Runtime 配置不存在，拒绝无回滚点应用 Profile".to_string(),
+                )
+            })?;
         write_atomic(&candidate, yaml.as_bytes())?;
         let result = config::load_candidate_with_geodata(
             &self.data_dir,
@@ -277,10 +284,11 @@ impl ServiceRuntime {
         .await;
         if let Err(error) = result {
             let _ = config::remove_file(&candidate, "清理候选配置");
-            return Err(format!(
+            return Err((format!(
                 "Mihomo 配置校验失败（{}）：{error}；已保留当前配置",
                 crate::geodata::validation_category(&error)
-            ));
+            ))
+            .into());
         }
         let finish = async {
             config::verify_controller_runtime(Some(expected_tun)).await?;
@@ -296,12 +304,11 @@ impl ServiceRuntime {
                 )
                 .await
                 .map(|_| ())
-                .map_err(String::from)
             } else {
-                Err("旧 Runtime 配置文件恢复失败".to_string())
+                Err(("旧 Runtime 配置文件恢复失败".to_string()).into())
             };
             let _ = config::remove_file(&candidate, "清理候选配置");
-            return Err(match (stable_restore, controller_restore) {
+            return Err((match (stable_restore, controller_restore) {
                 (Ok(()), Ok(())) => format!("应用 Profile 事务失败，已回滚：{error}"),
                 (stable_result, controller_result) => format!(
                     "应用 Profile 事务失败：{error}；Runtime 回滚：{}；Controller 回滚：{}",
@@ -311,9 +318,11 @@ impl ServiceRuntime {
                         .unwrap_or_else(|| "成功".to_string()),
                     controller_result
                         .err()
+                        .map(|e| e.message().to_string())
                         .unwrap_or_else(|| "成功".to_string())
                 ),
-            });
+            })
+            .into());
         }
         let _ = config::remove_file(&candidate, "清理候选配置");
         Ok(crate::config::ConfigApplyResult {
@@ -324,24 +333,36 @@ impl ServiceRuntime {
             override_active,
         })
     }
-    pub(crate) async fn apply_active_runtime(&self, expected_tun: bool) -> Result<(), String> {
+    pub(crate) async fn apply_active_runtime(
+        &self,
+        expected_tun: bool,
+    ) -> crate::error::AppResult<()> {
         if !self.owned_core_ready().await? {
-            return Err("Service Core 尚未 Ready，拒绝重载 Runtime 配置".to_string());
+            return Err(("Service Core 尚未 Ready，拒绝重载 Runtime 配置".to_string()).into());
         }
         let value = config::active_runtime_value_at(&self.data_dir)
             .map_err(|error| format!("本地 Runtime 生成/校验阶段失败：{error}"))?
-            .ok_or_else(|| "本地 Runtime 生成/校验阶段失败：没有活动 Runtime 基线".to_string())?;
+            .ok_or_else(|| {
+                crate::error::AppError::from(
+                    "本地 Runtime 生成/校验阶段失败：没有活动 Runtime 基线".to_string(),
+                )
+            })?;
         if config::tun_enabled_in_value(&value) != expected_tun {
-            return Err(format!(
+            return Err((format!(
                 "本地 Runtime 生成/校验阶段失败：TUN 状态不一致，期望 {expected_tun}"
-            ));
+            ))
+            .into());
         }
         let yaml = serde_yaml::to_string(&value)
             .map_err(|error| format!("本地 Runtime YAML 生成阶段失败：{error}"))?;
         let candidate = config::candidate_path_at(&self.data_dir);
         let stable = self.config_path();
         let previous_stable = config::read_text_file_at(&stable, "读取当前 Runtime 配置")?
-            .ok_or_else(|| "当前 Runtime 配置不存在，拒绝无回滚点重载".to_string())?;
+            .ok_or_else(|| {
+                crate::error::AppError::from(
+                    "当前 Runtime 配置不存在，拒绝无回滚点重载".to_string(),
+                )
+            })?;
         write_atomic(&candidate, yaml.as_bytes())
             .map_err(|error| format!("保存 Runtime 候选配置失败：{error}"))?;
         let diagnostics_note =
@@ -383,12 +404,11 @@ impl ServiceRuntime {
                 )
                 .await
                 .map(|_| ())
-                .map_err(String::from)
             } else {
-                Err("旧 Runtime 配置文件恢复失败".to_string())
+                Err(("旧 Runtime 配置文件恢复失败".to_string()).into())
             };
             let _ = config::remove_file(&candidate, "清理候选配置");
-            return Err(match (stable_restore, controller_restore) {
+            return Err((match (stable_restore, controller_restore) {
                 (Ok(()), Ok(())) => format!("Runtime 重载失败，已回滚：{error}"),
                 (stable_result, controller_result) => format!(
                     "Runtime 重载失败：{error}；文件回滚：{}；Controller 回滚：{}",
@@ -398,13 +418,15 @@ impl ServiceRuntime {
                         .unwrap_or_else(|| "成功".to_string()),
                     controller_result
                         .err()
+                        .map(|e| e.message().to_string())
                         .unwrap_or_else(|| "成功".to_string())
                 ),
-            });
+            })
+            .into());
         }
         let _ = config::remove_file(&candidate, "清理候选配置");
         if !self.owned_core_ready().await? {
-            return Err("Runtime 重载后 Service Core 未保持 Ready".to_string());
+            return Err(("Runtime 重载后 Service Core 未保持 Ready".to_string()).into());
         }
         Ok(())
     }

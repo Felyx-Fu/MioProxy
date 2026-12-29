@@ -2,6 +2,8 @@ mod config;
 mod core_update;
 mod diagnostics;
 pub(crate) mod error;
+
+pub use error::{AppError, AppResult};
 mod geodata;
 mod migration;
 mod mihomo;
@@ -45,10 +47,12 @@ impl Default for AppLifecycle {
     }
 }
 
-pub(crate) fn ensure_mutations_allowed(app: &tauri::AppHandle) -> Result<(), String> {
+pub(crate) fn ensure_mutations_allowed(app: &tauri::AppHandle) -> crate::error::AppResult<()> {
     if let Some(lifecycle) = app.try_state::<AppLifecycle>() {
         if lifecycle.updating.load(Ordering::SeqCst) {
-            return Err("MioProxy 正在准备更新，暂时禁止切换代理、TUN 或内核状态".to_string());
+            return Err(
+                ("MioProxy 正在准备更新，暂时禁止切换代理、TUN 或内核状态".to_string()).into(),
+            );
         }
         if let Some(error) = lifecycle
             .migration_error
@@ -56,7 +60,7 @@ pub(crate) fn ensure_mutations_allowed(app: &tauri::AppHandle) -> Result<(), Str
             .map_err(|_| "配置迁移状态锁异常")?
             .clone()
         {
-            return Err(format!("配置迁移未完成，已阻止修改用户数据：{error}"));
+            return Err((format!("配置迁移未完成，已阻止修改用户数据：{error}")).into());
         }
     }
     Ok(())

@@ -29,7 +29,7 @@ fn usage() -> &'static str {
     "Usage: verify-updater-signature --artifact <path> --signature <path> --config <path>"
 }
 
-fn parse_cli() -> Result<Cli, String> {
+fn parse_cli() -> mioproxy_lib::AppResult<Cli> {
     let mut artifact = None;
     let mut signature = None;
     let mut config = None;
@@ -47,8 +47,8 @@ fn parse_cli() -> Result<Cli, String> {
             "--artifact" => artifact = Some(value()?),
             "--signature" => signature = Some(value()?),
             "--config" => config = Some(value()?),
-            "--help" | "-h" => return Err(usage().to_string()),
-            _ => return Err(format!("Unknown option {option}.\n{}", usage())),
+            "--help" | "-h" => return Err((usage().to_string()).into()),
+            _ => return Err((format!("Unknown option {option}.\n{}", usage())).into()),
         }
     }
 
@@ -59,18 +59,19 @@ fn parse_cli() -> Result<Cli, String> {
     })
 }
 
-fn decode_base64_text(value: &str, field: &str) -> Result<String, String> {
+fn decode_base64_text(value: &str, field: &str) -> mioproxy_lib::AppResult<String> {
     let decoded = STANDARD
         .decode(value)
         .map_err(|_| format!("{field} is not valid standard Base64."))?;
-    String::from_utf8(decoded).map_err(|_| format!("{field} is not valid UTF-8."))
+    String::from_utf8(decoded)
+        .map_err(|_| mioproxy_lib::AppError::from(format!("{field} is not valid UTF-8.")))
 }
 
 fn verify_artifact(
     artifact_path: &PathBuf,
     signature_path: &PathBuf,
     config_path: &PathBuf,
-) -> Result<(), String> {
+) -> mioproxy_lib::AppResult<()> {
     let artifact = fs::read(artifact_path)
         .map_err(|error| format!("Unable to read updater artifact: {error}"))?;
     let config_text = fs::read_to_string(config_path)
@@ -86,7 +87,7 @@ fn verify_artifact(
         .map_err(|error| format!("Unable to read updater signature: {error}"))?;
     let signature_base64 = signature_base64.trim();
     if signature_base64.is_empty() {
-        return Err("Updater signature is empty.".to_string());
+        return Err(("Updater signature is empty.".to_string()).into());
     }
     let signature_text = decode_base64_text(signature_base64, "Updater signature")?;
     let signature = Signature::decode(&signature_text)
@@ -97,7 +98,9 @@ fn verify_artifact(
     public_key
         .verify(&artifact, &signature, true)
         .map_err(|error| {
-            format!("Updater signature does not verify against the configured public key: {error}")
+            mioproxy_lib::AppError::from(format!(
+                "Updater signature does not verify against the configured public key: {error}"
+            ))
         })
 }
 
@@ -145,14 +148,14 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
         data: &[u8],
         public_key_base64: &str,
         signature_base64: &str,
-    ) -> Result<(), String> {
+    ) -> mioproxy_lib::AppResult<()> {
         let public_key_text = decode_base64_text(public_key_base64, "Updater public key")?;
         let public_key = PublicKey::decode(&public_key_text).map_err(|error| error.to_string())?;
         let signature_text = decode_base64_text(signature_base64, "Updater signature")?;
         let signature = Signature::decode(&signature_text).map_err(|error| error.to_string())?;
         public_key
             .verify(data, &signature, true)
-            .map_err(|error| error.to_string())
+            .map_err(|error| mioproxy_lib::AppError::from(error.to_string()))
     }
 
     #[test]

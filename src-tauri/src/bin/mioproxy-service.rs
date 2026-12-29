@@ -107,18 +107,18 @@ mod windows_service_host {
 
     fn read_updater_checkpoint(
         data_dir: &Path,
-    ) -> Result<Option<UpdaterInstallCheckpoint>, String> {
+    ) -> mioproxy_lib::AppResult<Option<UpdaterInstallCheckpoint>> {
         let path = data_dir.join(UPDATE_CHECKPOINT_FILE);
         match fs::read_to_string(&path) {
-            Ok(content) => serde_json::from_str(&content)
-                .map(Some)
-                .map_err(|error| format!("读取更新检查点失败：{error}")),
+            Ok(content) => serde_json::from_str(&content).map(Some).map_err(|error| {
+                mioproxy_lib::AppError::from(format!("读取更新检查点失败：{error}"))
+            }),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("读取更新检查点失败：{error}")),
+            Err(error) => Err((format!("读取更新检查点失败：{error}")).into()),
         }
     }
 
-    pub fn main() -> Result<(), String> {
+    pub fn main() -> mioproxy_lib::AppResult<()> {
         let args = env::args_os().skip(1).collect::<Vec<_>>();
         if has_flag(&args, "--install") {
             return install(&args);
@@ -151,13 +151,14 @@ mod windows_service_host {
             return runtime.block_on(service::run_service_console(data_dir, mihomo_path));
         }
         if !has_flag(&args, "--service") {
-            return Err(
+            return Err((
                 "MioProxy Service 必须由 Windows SCM 以 --service 模式启动；已拒绝进入 Service dispatcher"
-                    .to_string(),
-            );
+                    .to_string()
+            ).into());
         }
-        service_dispatcher::start(SERVICE_NAME, ffi_service_main)
-            .map_err(|e| format!("启动 Windows Service dispatcher 失败：{e}"))
+        service_dispatcher::start(SERVICE_NAME, ffi_service_main).map_err(|e| {
+            mioproxy_lib::AppError::from(format!("启动 Windows Service dispatcher 失败：{e}"))
+        })
     }
 
     fn has_flag(args: &[OsString], flag: &str) -> bool {
@@ -170,7 +171,7 @@ mod windows_service_host {
             .map(|pair| pair[1].clone())
     }
 
-    fn diagnostic_port(args: &[OsString]) -> Result<Option<u16>, String> {
+    fn diagnostic_port(args: &[OsString]) -> mioproxy_lib::AppResult<Option<u16>> {
         let value = option(args, "--port-diagnostics").or_else(|| {
             args.windows(2)
                 .find(|pair| pair[0] == "port-diagnostics")
@@ -181,10 +182,16 @@ mod windows_service_host {
                 value
                     .to_string_lossy()
                     .parse::<u16>()
-                    .map_err(|_| "port-diagnostics 需要 1 到 65535 的 TCP 端口".to_string())
+                    .map_err(|_| {
+                        mioproxy_lib::AppError::from(
+                            "port-diagnostics 需要 1 到 65535 的 TCP 端口".to_string(),
+                        )
+                    })
                     .and_then(|port| {
                         (port != 0).then_some(port).ok_or_else(|| {
-                            "port-diagnostics 需要 1 到 65535 的 TCP 端口".to_string()
+                            mioproxy_lib::AppError::from(
+                                "port-diagnostics 需要 1 到 65535 的 TCP 端口".to_string(),
+                            )
                         })
                     })
             })
@@ -382,7 +389,11 @@ mod windows_service_host {
             .join("MioProxy")
     }
 
-    fn copy_protected_binary(source: &Path, target: &Path, label: &str) -> Result<(), String> {
+    fn copy_protected_binary(
+        source: &Path,
+        target: &Path,
+        label: &str,
+    ) -> mioproxy_lib::AppResult<()> {
         let source = fs::canonicalize(source).map_err(|e| format!("解析 {label} 路径失败：{e}"))?;
         if fs::canonicalize(target)
             .ok()
@@ -392,10 +403,10 @@ mod windows_service_host {
         }
         fs::copy(&source, target)
             .map(|_| ())
-            .map_err(|e| format!("复制受保护的 {label} 失败：{e}"))
+            .map_err(|e| mioproxy_lib::AppError::from(format!("复制受保护的 {label} 失败：{e}")))
     }
 
-    fn install(args: &[OsString]) -> Result<(), String> {
+    fn install(args: &[OsString]) -> mioproxy_lib::AppResult<()> {
         let source_executable = fs::canonicalize(env::current_exe().map_err(|e| e.to_string())?)
             .map_err(|e| format!("解析 Service 可执行文件路径失败：{e}"))?;
         let data_dir = option(args, "--data-dir")
@@ -433,7 +444,7 @@ mod windows_service_host {
             Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => {
                 None
             }
-            Err(error) => return Err(format!("打开现有 MioProxy Service 失败：{error}")),
+            Err(error) => return Err((format!("打开现有 MioProxy Service 失败：{error}")).into()),
         };
         if existing_service.is_some() {
             disable_service_start_for_maintenance()?;
@@ -459,7 +470,7 @@ mod windows_service_host {
                 is_stopped
             });
             if !stopped {
-                return Err("旧版 MioProxy Service 未能在 10 秒内停止".to_string());
+                return Err(("旧版 MioProxy Service 未能在 10 秒内停止".to_string()).into());
             }
         }
 
@@ -490,9 +501,11 @@ mod windows_service_host {
             account_password: None,
         };
         let service = match service_registration_plan(existing_service.is_some()) {
-            ServiceRegistrationPlan::ReuseExisting => existing_service
-                .take()
-                .ok_or_else(|| "MioProxy Service 已存在，但无法重新打开它".to_string())?,
+            ServiceRegistrationPlan::ReuseExisting => existing_service.take().ok_or_else(|| {
+                mioproxy_lib::AppError::from(
+                    "MioProxy Service 已存在，但无法重新打开它".to_string(),
+                )
+            })?,
             ServiceRegistrationPlan::Create => {
                 match manager.create_service(&info, service_access) {
                     Ok(service) => service,
@@ -505,7 +518,9 @@ mod windows_service_host {
                                 format!("MioProxy Service 已存在，但无法重新打开它：{error}")
                             })?
                     }
-                    Err(error) => return Err(format!("创建 MioProxy Service 失败：{error}")),
+                    Err(error) => {
+                        return Err((format!("创建 MioProxy Service 失败：{error}")).into())
+                    }
                 }
             }
         };
@@ -521,7 +536,7 @@ mod windows_service_host {
                 Ok(()) => {}
                 Err(windows_service::Error::Winapi(error))
                     if error.raw_os_error() == Some(1056) => {}
-                Err(error) => return Err(format!("启动 MioProxy Service 失败：{error}")),
+                Err(error) => return Err((format!("启动 MioProxy Service 失败：{error}")).into()),
             }
         }
         Ok(())
@@ -551,16 +566,18 @@ mod windows_service_host {
         }
     }
 
-    fn configure_failure_actions(service: &Service) -> Result<(), String> {
+    fn configure_failure_actions(service: &Service) -> mioproxy_lib::AppResult<()> {
         service
             .update_failure_actions(configured_failure_actions())
             .map_err(|error| format!("配置 MioProxy Service 自动恢复动作失败：{error}"))?;
         service
             .set_failure_actions_on_non_crash_failures(FAILURE_ACTIONS_ON_NON_CRASH_FAILURES)
-            .map_err(|error| format!("配置 MioProxy Service 停止语义失败：{error}"))
+            .map_err(|error| {
+                mioproxy_lib::AppError::from(format!("配置 MioProxy Service 停止语义失败：{error}"))
+            })
     }
 
-    fn disable_service_start_for_maintenance() -> Result<(), String> {
+    fn disable_service_start_for_maintenance() -> mioproxy_lib::AppResult<()> {
         let sc_path = env::var_os("SystemRoot")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
@@ -574,16 +591,17 @@ mod windows_service_host {
         if status.success() {
             Ok(())
         } else {
-            Err(format!(
+            Err((format!(
                 "禁用 MioProxy Service 自动启动失败，sc.exe 退出码：{}",
                 status
                     .code()
                     .map_or_else(|| "未知".to_string(), |code| code.to_string())
             ))
+            .into())
         }
     }
 
-    fn uninstall(ignore_missing: bool) -> Result<(), String> {
+    fn uninstall(ignore_missing: bool) -> mioproxy_lib::AppResult<()> {
         let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
             .map_err(|e| format!("打开 Windows Service Manager 失败：{e}"))?;
         let service = match manager.open_service(
@@ -596,7 +614,7 @@ mod windows_service_host {
             {
                 return Ok(());
             }
-            Err(error) => return Err(format!("打开 MioProxy Service 失败：{error}")),
+            Err(error) => return Err((format!("打开 MioProxy Service 失败：{error}")).into()),
         };
         disable_service_start_for_maintenance()?;
         let status = service
@@ -607,7 +625,7 @@ mod windows_service_host {
                 Ok(_) => {}
                 Err(windows_service::Error::Winapi(error))
                     if error.raw_os_error() == Some(1062) => {}
-                Err(error) => return Err(format!("停止 MioProxy Service 失败：{error}")),
+                Err(error) => return Err((format!("停止 MioProxy Service 失败：{error}")).into()),
             }
             let stopped = (0..100).any(|_| {
                 let is_stopped = service
@@ -620,7 +638,7 @@ mod windows_service_host {
                 is_stopped
             });
             if !stopped {
-                return Err("MioProxy Service 未能在 10 秒内停止".to_string());
+                return Err(("MioProxy Service 未能在 10 秒内停止".to_string()).into());
             }
         }
         let final_status = service
@@ -628,7 +646,8 @@ mod windows_service_host {
             .map_err(|e| format!("查询 MioProxy Service 停止结果失败：{e}"))?;
         if final_status.exit_code != ServiceExitCode::NO_ERROR {
             return Err(
-                "MioProxy Service 停止时未完成 TUN 恢复，已保留 Service 以便重试清理".to_string(),
+                ("MioProxy Service 停止时未完成 TUN 恢复，已保留 Service 以便重试清理".to_string())
+                    .into(),
             );
         }
         service
@@ -643,7 +662,7 @@ mod windows_service_host {
         let _ = run_service(arguments);
     }
 
-    fn run_service(arguments: Vec<OsString>) -> Result<(), String> {
+    fn run_service(arguments: Vec<OsString>) -> mioproxy_lib::AppResult<()> {
         // ServiceInfo.launch_arguments are part of the process command line,
         // while service_main receives only arguments passed to StartService.
         // Read the launch command line first so an installed service keeps

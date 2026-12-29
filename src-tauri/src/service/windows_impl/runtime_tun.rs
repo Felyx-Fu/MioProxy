@@ -5,16 +5,16 @@ impl ServiceRuntime {
         &self,
         profile_id: String,
         _system_proxy_enabled: bool,
-    ) -> Result<ServiceTunData, String> {
+    ) -> crate::error::AppResult<ServiceTunData> {
         let _transition = self.tun_transition.lock().await;
         if !is_admin() {
-            return Err("MioProxy Service 没有管理员权限".to_string());
+            return Err(("MioProxy Service 没有管理员权限".to_string()).into());
         }
         if let Some(message) = crate::tun::foreign_tun_conflict()? {
-            return Err(message);
+            return Err(message.into());
         }
         if profile_id.trim().is_empty() {
-            return Err("启用 TUN 需要已下载的 Profile".to_string());
+            return Err(("启用 TUN 需要已下载的 Profile".to_string()).into());
         }
         let current_status = self
             .tun
@@ -29,23 +29,25 @@ impl ServiceRuntime {
             }
             self.disable_tun_inner().await?;
             return Err(
-                "Service Mihomo 已退出，TUN 原始配置已恢复；请等待 Core 自动恢复后重试".to_string(),
+                ("Service Mihomo 已退出，TUN 原始配置已恢复；请等待 Core 自动恢复后重试"
+                    .to_string())
+                .into(),
             );
         }
         if !self.owned_core_ready().await? {
-            return Err("Service Core 尚未 Ready".to_string());
+            return Err(("Service Core 尚未 Ready".to_string()).into());
         }
         if matches!(
             current_status,
             crate::tun::TunStatus::Starting | crate::tun::TunStatus::Stopping
         ) {
-            return Err("Service TUN 正在切换，请稍候".to_string());
+            return Err(("Service TUN 正在切换，请稍候".to_string()).into());
         }
         if current_status == crate::tun::TunStatus::Error && self.has_tun_recovery() {
-            return Err("Service TUN 仍有待恢复状态，请先执行停止/恢复".to_string());
+            return Err(("Service TUN 仍有待恢复状态，请先执行停止/恢复".to_string()).into());
         }
         if config::active_runtime_value_at(&self.data_dir)?.is_none() {
-            return Err("启用 TUN 前需要先应用一个 Profile".to_string());
+            return Err(("启用 TUN 前需要先应用一个 Profile".to_string()).into());
         }
         if mihomo::api_get("/configs")
             .await
@@ -54,7 +56,7 @@ impl ServiceRuntime {
             .and_then(|value| value.get("enable").and_then(Value::as_bool))
             == Some(true)
         {
-            return Err("Mihomo 已经启用了 TUN，请先恢复后再开始托管会话".to_string());
+            return Err(("Mihomo 已经启用了 TUN，请先恢复后再开始托管会话".to_string()).into());
         }
         let snapshot = crate::tun::capture_snapshot().await.ok();
         {
@@ -69,7 +71,7 @@ impl ServiceRuntime {
             if let Ok(mut tun) = self.tun.lock() {
                 *tun = ServiceTunState::default();
             }
-            return Err(format!("保存 Service TUN 恢复状态失败：{error}"));
+            return Err((format!("保存 Service TUN 恢复状态失败：{error}")).into());
         }
         if let Err(error) = config::set_tun_enabled_at(&self.data_dir, true) {
             return self
@@ -114,17 +116,15 @@ impl ServiceRuntime {
         &self,
         profile_id: &str,
         reason: String,
-    ) -> Result<ServiceTunData, String> {
+    ) -> crate::error::AppResult<ServiceTunData> {
         let runtime_restore = config::set_tun_enabled_at(&self.data_dir, false);
         let recovery = if runtime_restore.is_ok() && self.owned_core_ready().await.unwrap_or(false)
         {
             self.apply_active_runtime(false).await
         } else if runtime_restore.is_ok() {
-            config::restore_active_runtime_config_at(&self.data_dir)
-                .map(|_| ())
-                .map_err(String::from)
+            config::restore_active_runtime_config_at(&self.data_dir).map(|_| ())
         } else {
-            runtime_restore.map_err(String::from)
+            runtime_restore
         };
         let recovery = recovery.and_then(|_| self.clear_tun_persisted());
         match recovery {
@@ -135,7 +135,7 @@ impl ServiceRuntime {
                     message: Some(format!("{reason}；已恢复原始配置")),
                     ..ServiceTunState::default()
                 };
-                Err(reason)
+                Err(reason.into())
             }
             Err(error) => {
                 let message = format!("{reason}；TUN 回滚也失败：{error}");
@@ -143,15 +143,15 @@ impl ServiceRuntime {
                 tun.status = crate::tun::TunStatus::Error;
                 tun.message = Some(message.clone());
                 tun.profile_id = Some(profile_id.to_string());
-                Err(message)
+                Err(message.into())
             }
         }
     }
-    pub(crate) async fn disable_tun(&self) -> Result<ServiceTunData, String> {
+    pub(crate) async fn disable_tun(&self) -> crate::error::AppResult<ServiceTunData> {
         let _transition = self.tun_transition.lock().await;
         self.disable_tun_inner().await
     }
-    pub(crate) async fn disable_tun_inner(&self) -> Result<ServiceTunData, String> {
+    pub(crate) async fn disable_tun_inner(&self) -> crate::error::AppResult<ServiceTunData> {
         let persisted = self.read_tun_persisted()?;
         let (previous, profile_id, has_session) = {
             let in_memory = self.tun.lock().map_err(|_| "Service TUN 状态锁异常")?;
@@ -188,7 +188,8 @@ impl ServiceRuntime {
         }
         if self.managed_core_pid()?.is_none() && mihomo::is_running().await {
             return Err(
-                "检测到非 Service 所有的 Mihomo，拒绝由 Service 修改其 TUN 状态".to_string(),
+                ("检测到非 Service 所有的 Mihomo，拒绝由 Service 修改其 TUN 状态".to_string())
+                    .into(),
             );
         }
         {
@@ -203,7 +204,7 @@ impl ServiceRuntime {
                     tun.status = crate::tun::TunStatus::Error;
                     tun.message = Some(message.clone());
                 }
-                return Err(message);
+                return Err(message.into());
             }
         }
         if let Err(error) = config::set_tun_enabled_at(&self.data_dir, false) {
@@ -212,7 +213,7 @@ impl ServiceRuntime {
                 tun.status = crate::tun::TunStatus::Error;
                 tun.message = Some(message.clone());
             }
-            return Err(message);
+            return Err(message.into());
         }
         let core_ready = self.owned_core_ready().await?;
         if self.managed_core_pid()?.is_some() && !core_ready {
@@ -221,7 +222,7 @@ impl ServiceRuntime {
                 tun.status = crate::tun::TunStatus::Error;
                 tun.message = Some(message.clone());
             }
-            return Err(message);
+            return Err(message.into());
         }
         let restore = match (restore_path, core_ready) {
             (TunRuntimeRestorePath::LegacyOverride(_), true) => {
@@ -231,7 +232,7 @@ impl ServiceRuntime {
                         // their active base exactly once after restoring that snapshot.
                         self.apply_profile(profile_id).await.map(|_| ())
                     }
-                    None => Err("旧 TUN 会话缺少 Profile".to_string()),
+                    None => Err(("旧 TUN 会话缺少 Profile".to_string()).into()),
                 }
             }
             (TunRuntimeRestorePath::LegacyOverride(_), false) => match profile_id.as_deref() {
@@ -245,15 +246,12 @@ impl ServiceRuntime {
                         &built.base_value,
                         &yaml,
                     )
-                })()
-                .map_err(String::from),
-                None => Err("旧 TUN 会话缺少 Profile".to_string()),
+                })(),
+                None => Err(("旧 TUN 会话缺少 Profile".to_string()).into()),
             },
             (TunRuntimeRestorePath::ActiveRuntime, true) => self.apply_active_runtime(false).await,
             (TunRuntimeRestorePath::ActiveRuntime, false) => {
-                config::restore_active_runtime_config_at(&self.data_dir)
-                    .map(|_| ())
-                    .map_err(String::from)
+                config::restore_active_runtime_config_at(&self.data_dir).map(|_| ())
             }
         };
         if let Err(error) = restore {
@@ -262,7 +260,7 @@ impl ServiceRuntime {
                 tun.status = crate::tun::TunStatus::Error;
                 tun.message = Some(message.clone());
             }
-            return Err(message);
+            return Err(message.into());
         }
         if core_ready {
             if let Err(error) = config::verify_controller_runtime(Some(false)).await {
@@ -271,7 +269,7 @@ impl ServiceRuntime {
                     tun.status = crate::tun::TunStatus::Error;
                     tun.message = Some(message.clone());
                 }
-                return Err(message);
+                return Err(message.into());
             }
             if !self.owned_core_ready().await? {
                 let message = "TUN 关闭失败：Service Core 未保持 Ready".to_string();
@@ -279,7 +277,7 @@ impl ServiceRuntime {
                     tun.status = crate::tun::TunStatus::Error;
                     tun.message = Some(message.clone());
                 }
-                return Err(message);
+                return Err(message.into());
             }
         }
         if let Err(error) = self.clear_tun_persisted() {
@@ -288,7 +286,7 @@ impl ServiceRuntime {
                 tun.status = crate::tun::TunStatus::Error;
                 tun.message = Some(message.clone());
             }
-            return Err(message);
+            return Err(message.into());
         }
         {
             let mut tun = self.tun.lock().map_err(|_| "Service TUN 状态锁异常")?;
@@ -301,7 +299,7 @@ impl ServiceRuntime {
         enabled: bool,
         profile_id: Option<String>,
         system_proxy_enabled: bool,
-    ) -> Result<ServiceTunData, String> {
+    ) -> crate::error::AppResult<ServiceTunData> {
         if enabled {
             self.enable_tun(profile_id.unwrap_or_default(), system_proxy_enabled)
                 .await
@@ -309,7 +307,7 @@ impl ServiceRuntime {
             self.disable_tun().await
         }
     }
-    pub(crate) async fn recover(&self) -> Result<Option<String>, String> {
+    pub(crate) async fn recover(&self) -> crate::error::AppResult<Option<String>> {
         let Some(persisted) = self.read_tun_persisted()? else {
             return Ok(None);
         };
@@ -358,7 +356,7 @@ impl ServiceRuntime {
             }
         }
     }
-    pub(crate) async fn status(&self) -> Result<ServiceStatusData, String> {
+    pub(crate) async fn status(&self) -> crate::error::AppResult<ServiceStatusData> {
         let core = self.core_status().await?;
         let running = core.running;
         let controller_ready = mihomo::is_running().await;
@@ -384,7 +382,7 @@ impl ServiceRuntime {
             core_recovery_message: self.recovery_projection_message()?,
         })
     }
-    pub(crate) async fn handle(&self, command: ServiceCommand) -> Result<Value, String> {
+    pub(crate) async fn handle(&self, command: ServiceCommand) -> crate::error::AppResult<Value> {
         match command {
             ServiceCommand::Status => {
                 Ok(serde_json::to_value(self.status().await?).map_err(|e| e.to_string())?)
@@ -432,7 +430,7 @@ impl ServiceRuntime {
             }
         }
     }
-    pub(crate) async fn shutdown(&self) -> Result<(), String> {
+    pub(crate) async fn shutdown(&self) -> crate::error::AppResult<()> {
         let _core_transition = self.core_transition.lock().await;
         let mut errors = Vec::new();
         // SCM shutdown/restart (including an application upgrade) must not
@@ -464,10 +462,13 @@ impl ServiceRuntime {
         if errors.is_empty() {
             Ok(())
         } else {
-            Err(errors.join("；"))
+            Err((errors.join("；")).into())
         }
     }
-    pub(crate) fn remember_tun_restore(&self, profile_id: Option<String>) -> Result<(), String> {
+    pub(crate) fn remember_tun_restore(
+        &self,
+        profile_id: Option<String>,
+    ) -> crate::error::AppResult<()> {
         if let Some(profile_id) = profile_id {
             *self
                 .pending_tun_profile
@@ -476,36 +477,39 @@ impl ServiceRuntime {
         }
         Ok(())
     }
-    pub(crate) fn pending_tun_restore(&self) -> Result<Option<String>, String> {
+    pub(crate) fn pending_tun_restore(&self) -> crate::error::AppResult<Option<String>> {
         self.pending_tun_profile
             .lock()
             .map(|profile_id| profile_id.clone())
-            .map_err(|_| "Service TUN 恢复 Profile 锁异常".to_string())
+            .map_err(|_| {
+                crate::error::AppError::from("Service TUN 恢复 Profile 锁异常".to_string())
+            })
     }
-    pub(crate) fn clear_pending_tun_restore(&self) -> Result<(), String> {
+    pub(crate) fn clear_pending_tun_restore(&self) -> crate::error::AppResult<()> {
         *self
             .pending_tun_profile
             .lock()
             .map_err(|_| "Service TUN 恢复 Profile 锁异常")? = None;
         Ok(())
     }
-    pub(crate) async fn restore_pending_tun_locked(&self) -> Result<(), String> {
+    pub(crate) async fn restore_pending_tun_locked(&self) -> crate::error::AppResult<()> {
         let Some(profile_id) = self.pending_tun_restore()? else {
             return Ok(());
         };
         let tun = self.tun_set(true, Some(profile_id), false).await?;
         if tun.status != "running" {
-            return Err(format!(
+            return Err((format!(
                 "受管 Mihomo 已恢复，但 TUN 未恢复 Running（当前 {}）",
                 tun.status
-            ));
+            ))
+            .into());
         }
         self.clear_pending_tun_restore()
     }
     pub(crate) async fn disable_tun_for_core_recovery_locked(
         &self,
         profile_id: Option<String>,
-    ) -> Result<(), String> {
+    ) -> crate::error::AppResult<()> {
         self.remember_tun_restore(profile_id)?;
         if self.has_tun_recovery() {
             let _transition = self.tun_transition.lock().await;
@@ -523,20 +527,20 @@ impl ServiceRuntime {
             .map(|child| child.is_some())
             .unwrap_or(false);
         if let Err(error) = self.refresh_child() {
-            let _ = self.set_core_recovery_message(Some(error));
+            let _ = self.set_core_recovery_message(Some(error.message().to_string()));
             return;
         }
         let mut child_exited = match self.take_core_exit_pending() {
             Ok(exited) => exited,
             Err(error) => {
-                let _ = self.set_core_recovery_message(Some(error));
+                let _ = self.set_core_recovery_message(Some(error.message().to_string()));
                 return;
             }
         };
         let managed_pid = match self.managed_core_pid() {
             Ok(pid) => pid,
             Err(error) => {
-                let _ = self.set_core_recovery_message(Some(error));
+                let _ = self.set_core_recovery_message(Some(error.message().to_string()));
                 return;
             }
         };
@@ -563,7 +567,7 @@ impl ServiceRuntime {
                                 .unwrap_or(configured_mixed_port);
                             mihomo::core_readiness_for_pid(mixed_port, managed_pid).await
                         }
-                        Err(error) => Err(crate::error::AppError::from(error)),
+                        Err(error) => Err(error),
                     };
                     let liveness_error = self.refresh_child().err();
                     child_exited |= self.take_core_exit_pending().unwrap_or(false);
@@ -576,7 +580,7 @@ impl ServiceRuntime {
                         .ok()
                         .and_then(|child| child.as_ref().map(Child::id));
                     if let Some(error) = liveness_error {
-                        failure_reason = Some(error);
+                        failure_reason = Some(error.message().to_string());
                     } else if child_exited || still_owned_pid != Some(managed_pid) {
                         failure_reason = Some(
                             "受管 Mihomo 进程在 Controller 检查期间退出，未能保持 Ready"
@@ -593,7 +597,9 @@ impl ServiceRuntime {
                             Ok(mihomo::CoreReadiness::Ready) => {
                                 let _ = self.clear_controller_grace();
                                 if let Err(error) = self.observe_core_ready() {
-                                    let _ = self.set_core_recovery_message(Some(error));
+                                    let _ = self.set_core_recovery_message(Some(
+                                        error.message().to_string(),
+                                    ));
                                     return;
                                 }
                                 if self.pending_tun_restore().ok().flatten().is_some() {
@@ -625,7 +631,9 @@ impl ServiceRuntime {
                                             CORE_CONTROLLER_GRACE_SECS
                                         ));
                                     }
-                                    Err(error) => failure_reason = Some(error),
+                                    Err(error) => {
+                                        failure_reason = Some(error.message().to_string())
+                                    }
                                 }
                             }
                             Ok(readiness) => {
@@ -643,7 +651,8 @@ impl ServiceRuntime {
             let tun_profile_id = tun.as_ref().and_then(|tun| tun.profile_id.clone());
             if self.owns_core().unwrap_or(false) {
                 if let Err(cleanup_error) = self.stop_owned_child_for_retry() {
-                    let _ = self.set_core_recovery_message(Some(cleanup_error));
+                    let _ =
+                        self.set_core_recovery_message(Some(cleanup_error.message().to_string()));
                     return;
                 }
             }
@@ -651,7 +660,7 @@ impl ServiceRuntime {
                 .disable_tun_for_core_recovery_locked(tun_profile_id)
                 .await
             {
-                let _ = self.set_core_recovery_message(Some(cleanup_error));
+                let _ = self.set_core_recovery_message(Some(cleanup_error.message().to_string()));
                 return;
             }
             let _ = self.record_core_recovery_failure(&error);
@@ -668,7 +677,7 @@ impl ServiceRuntime {
                 .disable_tun_for_core_recovery_locked(tun_profile_id)
                 .await
             {
-                let _ = self.set_core_recovery_message(Some(error));
+                let _ = self.set_core_recovery_message(Some(error.message().to_string()));
                 return;
             }
         }

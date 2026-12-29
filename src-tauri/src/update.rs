@@ -468,7 +468,7 @@ async fn restore_previous_state(
 
     if should_restore_service_after_update(checkpoint) {
         if let Err(error) = crate::service::resume_after_update_failure(app, true).await {
-            errors.push(error);
+            errors.push(error.message().to_string());
         } else if checkpoint.core_was_running {
             match crate::service::request_core(app, crate::service::ServiceCommand::Start).await {
                 Ok(Some(status)) if status.running => {}

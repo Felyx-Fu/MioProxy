@@ -213,14 +213,14 @@ pub(crate) fn persisted_managed_core_pid(_app: &AppHandle) -> Option<u32> {
 pub(crate) async fn try_request(
     _app: &AppHandle,
     _command: ServiceCommand,
-) -> Result<Option<ServiceResponse>, String> {
+) -> crate::error::AppResult<Option<ServiceResponse>> {
     Ok(None)
 }
 
 #[cfg(not(windows))]
 pub(crate) async fn service_tun_status(
     _app: &AppHandle,
-) -> Result<Option<crate::tun::TunStatusSnapshot>, String> {
+) -> crate::error::AppResult<Option<crate::tun::TunStatusSnapshot>> {
     Ok(None)
 }
 
@@ -228,7 +228,7 @@ pub(crate) async fn service_tun_status(
 pub(crate) async fn request_core(
     _app: &AppHandle,
     _command: ServiceCommand,
-) -> Result<Option<crate::mihomo::CoreStatus>, String> {
+) -> crate::error::AppResult<Option<crate::mihomo::CoreStatus>> {
     Ok(None)
 }
 
@@ -236,26 +236,26 @@ pub(crate) async fn request_core(
 pub(crate) async fn request_core_update(
     _app: &AppHandle,
     _command: ServiceCommand,
-) -> Result<Option<crate::core_update::CoreUpdateStatus>, String> {
+) -> crate::error::AppResult<Option<crate::core_update::CoreUpdateStatus>> {
     Ok(None)
 }
 
 #[cfg(not(windows))]
 pub(crate) async fn request_service_status(
     _app: &AppHandle,
-) -> Result<Option<ServiceStatusData>, String> {
+) -> crate::error::AppResult<Option<ServiceStatusData>> {
     Ok(None)
 }
 
 #[cfg(not(windows))]
 pub(crate) async fn request_service_status_for_update(
     _app: &AppHandle,
-) -> Result<UpdateServiceStatus, String> {
+) -> crate::error::AppResult<UpdateServiceStatus> {
     Ok(UpdateServiceStatus::NotInstalled)
 }
 
 #[cfg(not(windows))]
-pub(crate) async fn request_reload(_app: &AppHandle) -> Result<Option<Value>, String> {
+pub(crate) async fn request_reload(_app: &AppHandle) -> crate::error::AppResult<Option<Value>> {
     Ok(None)
 }
 
@@ -263,17 +263,17 @@ pub(crate) async fn request_reload(_app: &AppHandle) -> Result<Option<Value>, St
 pub(crate) async fn request_apply_profile(
     _app: &AppHandle,
     _profile_id: &str,
-) -> Result<Option<crate::config::ConfigApplyResult>, String> {
+) -> crate::error::AppResult<Option<crate::config::ConfigApplyResult>> {
     Ok(None)
 }
 
 #[cfg(not(windows))]
-pub(crate) async fn restore_for_lifecycle(_app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn restore_for_lifecycle(_app: &AppHandle) -> crate::error::AppResult<()> {
     Ok(())
 }
 
 #[cfg(not(windows))]
-pub(crate) async fn prepare_for_update(_app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn prepare_for_update(_app: &AppHandle) -> crate::error::AppResult<()> {
     Ok(())
 }
 
@@ -281,12 +281,12 @@ pub(crate) async fn prepare_for_update(_app: &AppHandle) -> Result<(), String> {
 pub(crate) async fn resume_after_update_failure(
     _app: &AppHandle,
     _should_restart: bool,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     Ok(())
 }
 
 #[cfg(not(windows))]
-pub(crate) fn verify_stopped_for_update() -> Result<(), String> {
+pub(crate) fn verify_stopped_for_update() -> crate::error::AppResult<()> {
     Ok(())
 }
 

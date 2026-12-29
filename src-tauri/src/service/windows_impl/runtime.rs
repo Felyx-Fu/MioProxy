@@ -20,7 +20,7 @@ pub(crate) struct ServiceRuntime {
     pub(crate) core_update_transition: AsyncMutex<()>,
 }
 impl ServiceRuntime {
-    pub(crate) fn new(data_dir: PathBuf, mihomo_path: PathBuf) -> Result<Self, String> {
+    pub(crate) fn new(data_dir: PathBuf, mihomo_path: PathBuf) -> crate::error::AppResult<Self> {
         fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
         crate::core_update::recover_orphaned_backup(&mihomo_path)?;
         let _ = ensure_token(&data_dir)?;
@@ -92,13 +92,13 @@ impl ServiceRuntime {
     pub(crate) fn core_state_path(&self) -> PathBuf {
         self.data_dir.join(CORE_STATE_FILE)
     }
-    pub(crate) fn desired_core_running(&self) -> Result<bool, String> {
+    pub(crate) fn desired_core_running(&self) -> crate::error::AppResult<bool> {
         self.desired_core_running
             .lock()
             .map(|desired| *desired)
-            .map_err(|_| "Service Mihomo 期望状态锁异常".to_string())
+            .map_err(|_| crate::error::AppError::from("Service Mihomo 期望状态锁异常".to_string()))
     }
-    pub(crate) fn set_desired_core_running(&self, desired: bool) -> Result<(), String> {
+    pub(crate) fn set_desired_core_running(&self, desired: bool) -> crate::error::AppResult<()> {
         let mut current = self
             .desired_core_running
             .lock()
@@ -109,15 +109,18 @@ impl ServiceRuntime {
             desired_running: desired,
         };
         let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
-        write_atomic(&self.core_state_path(), &bytes).map_err(String::from)
+        write_atomic(&self.core_state_path(), &bytes)
     }
-    pub(crate) fn core_recovery_message(&self) -> Result<Option<String>, String> {
+    pub(crate) fn core_recovery_message(&self) -> crate::error::AppResult<Option<String>> {
         self.core_recovery_message
             .lock()
             .map(|message| message.clone())
-            .map_err(|_| "Service Mihomo 恢复状态锁异常".to_string())
+            .map_err(|_| crate::error::AppError::from("Service Mihomo 恢复状态锁异常".to_string()))
     }
-    pub(crate) fn set_core_recovery_message(&self, message: Option<String>) -> Result<(), String> {
+    pub(crate) fn set_core_recovery_message(
+        &self,
+        message: Option<String>,
+    ) -> crate::error::AppResult<()> {
         *self
             .core_recovery_message
             .lock()
@@ -127,14 +130,14 @@ impl ServiceRuntime {
     pub(crate) fn set_controller_grace_message(
         &self,
         message: Option<String>,
-    ) -> Result<(), String> {
+    ) -> crate::error::AppResult<()> {
         *self
             .controller_grace_message
             .lock()
             .map_err(|_| "Service Mihomo Controller grace 状态锁异常")? = message;
         Ok(())
     }
-    pub(crate) fn clear_controller_grace(&self) -> Result<(), String> {
+    pub(crate) fn clear_controller_grace(&self) -> crate::error::AppResult<()> {
         self.controller_grace
             .lock()
             .map_err(|_| "Service Mihomo Controller grace 锁异常")?
@@ -145,7 +148,7 @@ impl ServiceRuntime {
         &self,
         now: u64,
         managed_pid: u32,
-    ) -> Result<ControllerGraceDecision, String> {
+    ) -> crate::error::AppResult<ControllerGraceDecision> {
         let decision = self
             .controller_grace
             .lock()
@@ -168,7 +171,7 @@ impl ServiceRuntime {
         self.set_controller_grace_message(message)?;
         Ok(decision)
     }
-    pub(crate) fn recovery_projection_message(&self) -> Result<Option<String>, String> {
+    pub(crate) fn recovery_projection_message(&self) -> crate::error::AppResult<Option<String>> {
         if let Some(message) = self
             .controller_grace_message
             .lock()
@@ -179,10 +182,13 @@ impl ServiceRuntime {
         }
         self.core_recovery_message()
     }
-    pub(crate) fn persist_core_recovery(&self, state: &CoreRecoveryState) -> Result<(), String> {
+    pub(crate) fn persist_core_recovery(
+        &self,
+        state: &CoreRecoveryState,
+    ) -> crate::error::AppResult<()> {
         persist_core_recovery_state(&self.data_dir, state)
     }
-    pub(crate) fn reset_core_recovery(&self) -> Result<(), String> {
+    pub(crate) fn reset_core_recovery(&self) -> crate::error::AppResult<()> {
         let state = {
             let mut current = self
                 .core_recovery
@@ -194,7 +200,7 @@ impl ServiceRuntime {
         self.persist_core_recovery(&state)?;
         self.set_core_recovery_message(None)
     }
-    pub(crate) fn recovery_can_attempt(&self, now: u64) -> Result<bool, String> {
+    pub(crate) fn recovery_can_attempt(&self, now: u64) -> crate::error::AppResult<bool> {
         let (state, expired) = {
             let mut current = self
                 .core_recovery
@@ -214,7 +220,7 @@ impl ServiceRuntime {
         }
         Ok(can_attempt)
     }
-    pub(crate) fn record_core_recovery_failure(&self, error: &str) -> Result<(), String> {
+    pub(crate) fn record_core_recovery_failure(&self, error: &str) -> crate::error::AppResult<()> {
         let now = recovery_now();
         let state = {
             let mut current = self
@@ -227,7 +233,7 @@ impl ServiceRuntime {
         self.persist_core_recovery(&state)?;
         self.set_core_recovery_message(core_recovery_message(&state, now))
     }
-    pub(crate) fn observe_core_ready(&self) -> Result<(), String> {
+    pub(crate) fn observe_core_ready(&self) -> crate::error::AppResult<()> {
         let now = recovery_now();
         let (state, changed) = {
             let mut current = self
@@ -242,7 +248,7 @@ impl ServiceRuntime {
         }
         self.set_core_recovery_message(None)
     }
-    pub(crate) fn take_core_exit_pending(&self) -> Result<bool, String> {
+    pub(crate) fn take_core_exit_pending(&self) -> crate::error::AppResult<bool> {
         let mut pending = self
             .core_exit_pending
             .lock()
@@ -251,14 +257,16 @@ impl ServiceRuntime {
         *pending = false;
         Ok(exited)
     }
-    pub(crate) fn clear_core_exit_pending(&self) -> Result<(), String> {
+    pub(crate) fn clear_core_exit_pending(&self) -> crate::error::AppResult<()> {
         *self
             .core_exit_pending
             .lock()
             .map_err(|_| "Service Mihomo 退出状态锁异常")? = false;
         Ok(())
     }
-    pub(crate) fn read_tun_persisted(&self) -> Result<Option<PersistedServiceTunState>, String> {
+    pub(crate) fn read_tun_persisted(
+        &self,
+    ) -> crate::error::AppResult<Option<PersistedServiceTunState>> {
         let path = self.service_tun_path();
         let Some(content) = config::read_text_file_at(&path, "读取 Service TUN 恢复状态")?
         else {
@@ -266,29 +274,28 @@ impl ServiceRuntime {
         };
         serde_json::from_str(&content)
             .map(Some)
-            .map_err(|e| e.to_string())
+            .map_err(|e| crate::error::AppError::from(e.to_string()))
     }
-    pub(crate) fn set_recovery_error(&self, error: String) -> Result<(), String> {
+    pub(crate) fn set_recovery_error(&self, error: String) -> crate::error::AppResult<()> {
         let mut tun = self.tun.lock().map_err(|_| "Service TUN 状态锁异常")?;
         tun.status = crate::tun::TunStatus::Error;
         tun.message = Some(format!("Service TUN 启动恢复失败：{error}"));
         Ok(())
     }
-    pub(crate) fn write_tun_persisted(&self) -> Result<(), String> {
+    pub(crate) fn write_tun_persisted(&self) -> crate::error::AppResult<()> {
         let tun = self.tun.lock().map_err(|_| "Service TUN 状态锁异常")?;
         let state = PersistedServiceTunState {
             previous_override: normalize_previous_override(tun.previous_override.clone()),
-            profile_id: tun
-                .profile_id
-                .clone()
-                .ok_or_else(|| "Service TUN 缺少恢复用 Profile".to_string())?,
+            profile_id: tun.profile_id.clone().ok_or_else(|| {
+                crate::error::AppError::from("Service TUN 缺少恢复用 Profile".to_string())
+            })?,
             snapshot: tun.snapshot.clone(),
         };
         let path = self.service_tun_path();
         let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
-        write_atomic(&path, &bytes).map_err(String::from)
+        write_atomic(&path, &bytes)
     }
-    pub(crate) fn ensure_profile_apply_allowed(&self) -> Result<(), String> {
+    pub(crate) fn ensure_profile_apply_allowed(&self) -> crate::error::AppResult<()> {
         let status = self
             .tun
             .lock()
@@ -297,22 +304,24 @@ impl ServiceRuntime {
         match status {
             crate::tun::TunStatus::Disabled | crate::tun::TunStatus::Running => Ok(()),
             crate::tun::TunStatus::Starting | crate::tun::TunStatus::Stopping => {
-                Err("Service TUN 正在切换，暂时不能应用 Profile".to_string())
+                Err(("Service TUN 正在切换，暂时不能应用 Profile".to_string()).into())
             }
             crate::tun::TunStatus::Error if self.has_tun_recovery() => {
-                Err("Service TUN 正在等待恢复，暂时不能应用 Profile".to_string())
+                Err(("Service TUN 正在等待恢复，暂时不能应用 Profile".to_string()).into())
             }
             crate::tun::TunStatus::Error => Ok(()),
         }
     }
-    pub(crate) fn rebind_tun_profile(&self, profile_id: &str) -> Result<(), String> {
+    pub(crate) fn rebind_tun_profile(&self, profile_id: &str) -> crate::error::AppResult<()> {
         let previous_profile_id = {
             let mut tun = self.tun.lock().map_err(|_| "Service TUN 状态锁异常")?;
             if tun.status == crate::tun::TunStatus::Disabled {
                 return Ok(());
             }
             if tun.status != crate::tun::TunStatus::Running {
-                return Err("Service TUN 正在切换或等待恢复，暂时不能应用 Profile".to_string());
+                return Err(
+                    ("Service TUN 正在切换或等待恢复，暂时不能应用 Profile".to_string()).into(),
+                );
             }
             let previous_profile_id = tun.profile_id.clone();
             tun.profile_id = Some(profile_id.to_string());
@@ -322,13 +331,13 @@ impl ServiceRuntime {
             if let Ok(mut tun) = self.tun.lock() {
                 tun.profile_id = previous_profile_id;
             }
-            return Err(format!("更新 Service TUN 显示 Profile 失败：{error}"));
+            return Err((format!("更新 Service TUN 显示 Profile 失败：{error}")).into());
         }
         Ok(())
     }
-    pub(crate) fn clear_tun_persisted(&self) -> Result<(), String> {
+    pub(crate) fn clear_tun_persisted(&self) -> crate::error::AppResult<()> {
         let path = self.service_tun_path();
-        config::remove_file(&path, "删除 Service TUN 恢复状态").map_err(String::from)
+        config::remove_file(&path, "删除 Service TUN 恢复状态")
     }
     pub(crate) fn has_tun_recovery(&self) -> bool {
         fs::symlink_metadata(self.service_tun_path()).is_ok()
@@ -338,7 +347,7 @@ impl ServiceRuntime {
                 .ok()
                 .is_some_and(|tun| tun.profile_id.is_some())
     }
-    pub(crate) fn tun_data(&self) -> Result<ServiceTunData, String> {
+    pub(crate) fn tun_data(&self) -> crate::error::AppResult<ServiceTunData> {
         let tun = self.tun.lock().map_err(|_| "Service TUN 状态锁异常")?;
         Ok(ServiceTunData {
             status: match tun.status {
@@ -355,7 +364,7 @@ impl ServiceRuntime {
             snapshot: tun.snapshot.clone(),
         })
     }
-    pub(crate) fn refresh_child(&self) -> Result<(), String> {
+    pub(crate) fn refresh_child(&self) -> crate::error::AppResult<()> {
         let mut child = self.child.lock().map_err(|_| "Service Mihomo 状态锁异常")?;
         let mut exited = false;
         if let Some(process) = child.as_mut() {
@@ -376,14 +385,14 @@ impl ServiceRuntime {
         Ok(())
     }
     #[cfg(feature = "validation-fault-injection")]
-    pub(crate) async fn validation_crash_managed_core(&self) -> Result<Value, String> {
+    pub(crate) async fn validation_crash_managed_core(&self) -> crate::error::AppResult<Value> {
         let _core_transition = self.core_transition.lock().await;
         let _transition = self.tun_transition.lock().await;
         self.refresh_child()?;
         let mut child = self.child.lock().map_err(|_| "Service Mihomo 状态锁异常")?;
-        let process = child
-            .as_mut()
-            .ok_or_else(|| "Service 当前没有可注入故障的受管 Mihomo".to_string())?;
+        let process = child.as_mut().ok_or_else(|| {
+            crate::error::AppError::from("Service 当前没有可注入故障的受管 Mihomo".to_string())
+        })?;
         let managed_pid = process.id();
         process
             .kill()
@@ -395,7 +404,7 @@ impl ServiceRuntime {
             "managedExecutablePath": self.mihomo_path,
         }))
     }
-    pub(crate) fn owns_core(&self) -> Result<bool, String> {
+    pub(crate) fn owns_core(&self) -> crate::error::AppResult<bool> {
         self.refresh_child()?;
         Ok(self
             .child
@@ -403,7 +412,7 @@ impl ServiceRuntime {
             .map_err(|_| "Service Mihomo 状态锁异常")?
             .is_some())
     }
-    pub(crate) fn managed_core_pid(&self) -> Result<Option<u32>, String> {
+    pub(crate) fn managed_core_pid(&self) -> crate::error::AppResult<Option<u32>> {
         self.refresh_child()?;
         Ok(self
             .child
@@ -412,7 +421,10 @@ impl ServiceRuntime {
             .as_ref()
             .map(Child::id))
     }
-    pub(crate) fn managed_core_identity_valid(&self, managed_pid: u32) -> Result<bool, String> {
+    pub(crate) fn managed_core_identity_valid(
+        &self,
+        managed_pid: u32,
+    ) -> crate::error::AppResult<bool> {
         let child_pid = self
             .child
             .lock()
@@ -422,18 +434,16 @@ impl ServiceRuntime {
         Ok(child_pid == Some(managed_pid)
             && read_persisted_service_core_pid_at(&self.data_dir) == Some(managed_pid))
     }
-    pub(crate) async fn owned_core_ready(&self) -> Result<bool, String> {
+    pub(crate) async fn owned_core_ready(&self) -> crate::error::AppResult<bool> {
         let Some(managed_pid) = self.managed_core_pid()? else {
             return Ok(false);
         };
         let (configured_mixed_port, _) = self.runtime_config()?;
         let mixed_port =
             config::actual_runtime_mixed_port_at(&self.data_dir).unwrap_or(configured_mixed_port);
-        mihomo::core_ready_for_pid(mixed_port, managed_pid)
-            .await
-            .map_err(String::from)
+        mihomo::core_ready_for_pid(mixed_port, managed_pid).await
     }
-    pub(crate) fn stop_owned_child_for_retry(&self) -> Result<(), String> {
+    pub(crate) fn stop_owned_child_for_retry(&self) -> crate::error::AppResult<()> {
         if let Some(mut child) = self
             .child
             .lock()
@@ -447,7 +457,7 @@ impl ServiceRuntime {
         }
         Ok(())
     }
-    pub(crate) fn default_config(&self) -> Result<(), String> {
+    pub(crate) fn default_config(&self) -> crate::error::AppResult<()> {
         if self.config_path().exists() {
             return Ok(());
         }
@@ -475,9 +485,9 @@ rules:
             controller = mihomo::CONTROLLER,
             secret = mihomo::secret(),
         );
-        write_atomic(&self.config_path(), yaml.as_bytes()).map_err(String::from)
+        write_atomic(&self.config_path(), yaml.as_bytes())
     }
-    pub(crate) fn refresh_outbound_compatibility(&self) -> Result<bool, String> {
+    pub(crate) fn refresh_outbound_compatibility(&self) -> crate::error::AppResult<bool> {
         let current = outbound::resolve()?;
         let mut previous = self
             .outbound_compatibility
@@ -489,7 +499,7 @@ rules:
         *previous = current;
         Ok(true)
     }
-    pub(crate) fn runtime_config(&self) -> Result<(u16, String), String> {
+    pub(crate) fn runtime_config(&self) -> crate::error::AppResult<(u16, String)> {
         #[derive(Deserialize)]
         struct RuntimeConfig {
             #[serde(rename = "mixed-port")]
@@ -506,7 +516,7 @@ rules:
             value.mode.unwrap_or_else(|| "rule".to_string()),
         ))
     }
-    pub(crate) async fn core_status(&self) -> Result<crate::mihomo::CoreStatus, String> {
+    pub(crate) async fn core_status(&self) -> crate::error::AppResult<crate::mihomo::CoreStatus> {
         let managed_pid = self.managed_core_pid()?;
         let controller_ready = mihomo::is_running().await;
         let (configured_mixed_port, mode) = self.runtime_config()?;
@@ -553,16 +563,16 @@ rules:
     }
     pub(crate) fn core_update_status(
         &self,
-    ) -> Result<crate::core_update::CoreUpdateStatus, String> {
+    ) -> crate::error::AppResult<crate::core_update::CoreUpdateStatus> {
         self.core_update
             .lock()
             .map(|status| status.clone())
-            .map_err(|_| "Service Core 更新状态锁异常".to_string())
+            .map_err(|_| crate::error::AppError::from("Service Core 更新状态锁异常".to_string()))
     }
     pub(crate) fn set_core_update_status(
         &self,
         status: crate::core_update::CoreUpdateStatus,
-    ) -> Result<crate::core_update::CoreUpdateStatus, String> {
+    ) -> crate::error::AppResult<crate::core_update::CoreUpdateStatus> {
         let mut current = self
             .core_update
             .lock()
@@ -578,7 +588,9 @@ rules:
                 .map(str::to_string)
         })
     }
-    pub(crate) async fn core_check(&self) -> Result<crate::core_update::CoreUpdateStatus, String> {
+    pub(crate) async fn core_check(
+        &self,
+    ) -> crate::error::AppResult<crate::core_update::CoreUpdateStatus> {
         let current = Self::running_core_version().await;
         self.set_core_update_status(crate::core_update::CoreUpdateStatus {
             current_version: current.clone(),
@@ -616,7 +628,7 @@ rules:
     }
     pub(crate) async fn core_install(
         &self,
-    ) -> Result<crate::core_update::CoreUpdateStatus, String> {
+    ) -> crate::error::AppResult<crate::core_update::CoreUpdateStatus> {
         let _update = self.core_update_transition.lock().await;
         let result = self.core_install_inner().await;
         if let Err(error) = &result {
@@ -625,14 +637,14 @@ rules:
                 .await
                 .or(status.current_version);
             status.phase = crate::core_update::CoreUpdatePhase::Error;
-            status.error = Some(error.clone());
+            status.error = Some(error.message().to_string());
             let _ = self.set_core_update_status(status);
         }
         result
     }
     pub(crate) async fn core_install_inner(
         &self,
-    ) -> Result<crate::core_update::CoreUpdateStatus, String> {
+    ) -> crate::error::AppResult<crate::core_update::CoreUpdateStatus> {
         let current = Self::running_core_version().await;
         self.set_core_update_status(crate::core_update::CoreUpdateStatus {
             current_version: current.clone(),
@@ -656,7 +668,7 @@ rules:
                     error: Some(error.message().to_string()),
                     ..crate::core_update::CoreUpdateStatus::default()
                 });
-                return Err(error.message().to_string());
+                return Err((error.message().to_string()).into());
             }
         };
         self.set_core_update_status(crate::core_update::CoreUpdateStatus {
@@ -677,7 +689,7 @@ rules:
                     phase: crate::core_update::CoreUpdatePhase::Error,
                     error: Some(error.message().to_string()),
                 });
-                return Err(error.message().to_string());
+                return Err((error.message().to_string()).into());
             }
         };
         self.set_core_update_status(crate::core_update::CoreUpdateStatus {
@@ -705,7 +717,7 @@ rules:
                 phase: crate::core_update::CoreUpdatePhase::Error,
                 error: Some(error.message().to_string()),
             });
-            return Err(error.message().to_string());
+            return Err((error.message().to_string()).into());
         }
         let tun_before = self.tun_data()?;
         let tun_was_running = tun_before.status == "running";
@@ -735,7 +747,7 @@ rules:
                     phase: crate::core_update::CoreUpdatePhase::Error,
                     error: Some(error.message().to_string()),
                 });
-                return Err(error.message().to_string());
+                return Err((error.message().to_string()).into());
             }
         };
         self.set_core_update_status(crate::core_update::CoreUpdateStatus {
@@ -749,28 +761,34 @@ rules:
             self.start().await?;
             let running = Self::running_core_version().await;
             let Some(running) = running else {
-                return Err("新 Mihomo Core 未返回 /version，健康检查失败".to_string());
+                return Err("新 Mihomo Core 未返回 /version，健康检查失败"
+                    .to_string()
+                    .into());
             };
             let running_version = crate::update::parse_version(&running)?;
             if running_version != release.version {
                 return Err(format!(
                     "新 Mihomo Core 版本不匹配：期望 {}，实际 {}",
                     release.version, running
-                ));
+                )
+                .into());
             }
             if tun_was_running {
-                let profile_id = tun_profile_id
-                    .clone()
-                    .ok_or_else(|| "Core 更新后缺少 TUN Profile，拒绝恢复 TUN".to_string())?;
+                let profile_id = tun_profile_id.clone().ok_or_else(|| {
+                    crate::error::AppError::from(
+                        "Core 更新后缺少 TUN Profile，拒绝恢复 TUN".to_string(),
+                    )
+                })?;
                 let tun = self.tun_set(true, Some(profile_id), false).await?;
                 if tun.status != "running" {
                     return Err(format!(
                         "新 Mihomo Core 健康但 TUN 未恢复 Running（当前 {}）",
                         tun.status
-                    ));
+                    )
+                    .into());
                 }
             }
-            Ok::<(), String>(())
+            Ok::<(), crate::error::AppError>(())
         }
         .await;
         if let Err(error) = health {
@@ -779,16 +797,24 @@ rules:
             let restart = if was_running {
                 match self.start().await {
                     Ok(_) if tun_was_running => {
-                        let profile_id = tun_profile_id
-                            .clone()
-                            .ok_or_else(|| "回滚后缺少 TUN Profile，未恢复旧 TUN".to_string())?;
+                        let profile_id = tun_profile_id.clone().ok_or_else(|| {
+                            crate::error::AppError::from(
+                                "回滚后缺少 TUN Profile，未恢复旧 TUN".to_string(),
+                            )
+                        })?;
                         self.tun_set(true, Some(profile_id), false)
                             .await
                             .map(|_| ())
-                            .map_err(|restore_error| format!("恢复旧 TUN 失败：{restore_error}"))
+                            .map_err(|restore_error| {
+                                crate::error::AppError::from(format!(
+                                    "恢复旧 TUN 失败：{restore_error}"
+                                ))
+                            })
                     }
                     Ok(_) => Ok(()),
-                    Err(restart_error) => Err(format!("恢复旧 Mihomo Core 失败：{restart_error}")),
+                    Err(restart_error) => {
+                        Err((format!("恢复旧 Mihomo Core 失败：{restart_error}")).into())
+                    }
                 }
             } else {
                 Ok(())
@@ -801,7 +827,10 @@ rules:
                         .err()
                         .map(|e| e.message().to_string())
                         .unwrap_or_else(|| "成功".to_string()),
-                    restart.err().unwrap_or_else(|| "成功".to_string())
+                    restart
+                        .err()
+                        .map(|e| e.message().to_string())
+                        .unwrap_or_else(|| "成功".to_string())
                 ),
             };
             let _ = self.set_core_update_status(crate::core_update::CoreUpdateStatus {
@@ -811,7 +840,7 @@ rules:
                 phase: crate::core_update::CoreUpdatePhase::Error,
                 error: Some(combined.clone()),
             });
-            return Err(combined);
+            return Err(combined.into());
         }
         crate::core_update::finalize_core(&backup)?;
         let _ = config::remove_file(&staged, "清理 Core staging 文件");

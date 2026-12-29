@@ -1025,7 +1025,9 @@ pub async fn set_enabled(
             )
             .then_some(())
             .ok_or_else(|| {
-                "Windows read-back、PAC/WPAD 或监听 PID 与 MioProxy 所有权不一致".to_string()
+                crate::error::AppError::from(
+                    "Windows read-back、PAC/WPAD 或监听 PID 与 MioProxy 所有权不一致".to_string(),
+                )
             })
         })();
         if let Err(verification_error) = verification {
