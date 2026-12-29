@@ -610,7 +610,7 @@ rules:
                 available_version: None,
                 asset_name: None,
                 phase: crate::core_update::CoreUpdatePhase::Error,
-                error: Some(error),
+                error: Some(error.message().to_string()),
             }),
         }
     }
@@ -653,10 +653,10 @@ rules:
                 let _ = self.set_core_update_status(crate::core_update::CoreUpdateStatus {
                     current_version: current,
                     phase: crate::core_update::CoreUpdatePhase::Error,
-                    error: Some(error.clone()),
+                    error: Some(error.message().to_string()),
                     ..crate::core_update::CoreUpdateStatus::default()
                 });
-                return Err(error);
+                return Err(error.message().to_string());
             }
         };
         self.set_core_update_status(crate::core_update::CoreUpdateStatus {
@@ -675,9 +675,9 @@ rules:
                     available_version: Some(release.version.to_string()),
                     asset_name: Some(release.asset_name),
                     phase: crate::core_update::CoreUpdatePhase::Error,
-                    error: Some(error.clone()),
+                    error: Some(error.message().to_string()),
                 });
-                return Err(error);
+                return Err(error.message().to_string());
             }
         };
         self.set_core_update_status(crate::core_update::CoreUpdateStatus {
@@ -703,9 +703,9 @@ rules:
                 available_version: Some(release.version.to_string()),
                 asset_name: Some(release.asset_name),
                 phase: crate::core_update::CoreUpdatePhase::Error,
-                error: Some(error.clone()),
+                error: Some(error.message().to_string()),
             });
-            return Err(error);
+            return Err(error.message().to_string());
         }
         let tun_before = self.tun_data()?;
         let tun_was_running = tun_before.status == "running";
@@ -733,9 +733,9 @@ rules:
                     available_version: Some(release.version.to_string()),
                     asset_name: Some(release.asset_name),
                     phase: crate::core_update::CoreUpdatePhase::Error,
-                    error: Some(error.clone()),
+                    error: Some(error.message().to_string()),
                 });
-                return Err(error);
+                return Err(error.message().to_string());
             }
         };
         self.set_core_update_status(crate::core_update::CoreUpdateStatus {
@@ -797,7 +797,10 @@ rules:
                 (Ok(()), Ok(())) => format!("Core 健康检查失败，已回滚：{error}"),
                 (rollback, restart) => format!(
                     "Core 健康检查失败：{error}；回滚：{}；恢复旧 Core：{}",
-                    rollback.err().unwrap_or_else(|| "成功".to_string()),
+                    rollback
+                        .err()
+                        .map(|e| e.message().to_string())
+                        .unwrap_or_else(|| "成功".to_string()),
                     restart.err().unwrap_or_else(|| "成功".to_string())
                 ),
             };

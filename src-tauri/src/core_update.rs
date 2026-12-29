@@ -398,20 +398,20 @@ fn release_check_cooldown() -> &'static Mutex<ReleaseCheckCooldown> {
 
 fn active_cooldown(
     cooldown: &Mutex<ReleaseCheckCooldown>,
-) -> Result<Option<RateLimitWait>, String> {
+) -> crate::error::AppResult<Option<RateLimitWait>> {
     cooldown
         .lock()
-        .map_err(|_| "GitHub Release cooldown 状态锁异常".to_string())
+        .map_err(|_| crate::error::AppError::from("GitHub Release cooldown 状态锁异常".to_string()))
         .map(|mut state| state.active_wait())
 }
 
 fn record_cooldown(
     cooldown: &Mutex<ReleaseCheckCooldown>,
     wait: &RateLimitWait,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     cooldown
         .lock()
-        .map_err(|_| "GitHub Release cooldown 状态锁异常".to_string())
+        .map_err(|_| crate::error::AppError::from("GitHub Release cooldown 状态锁异常".to_string()))
         .map(|mut state| state.block(wait))
 }
 
@@ -464,35 +464,43 @@ struct ReleaseResponse {
     assets: Vec<ReleaseAsset>,
 }
 
-fn github_client() -> Result<Client, String> {
+fn github_client() -> crate::error::AppResult<Client> {
     Client::builder()
         .user_agent("MioProxy-Core-Updater/0.9")
         .build()
-        .map_err(|error| format!("创建 Mihomo 更新客户端失败：{error}"))
+        .map_err(|error| {
+            crate::error::AppError::from(format!("创建 Mihomo 更新客户端失败：{error}"))
+        })
 }
 
-fn github_release_check_client() -> Result<Client, String> {
+fn github_release_check_client() -> crate::error::AppResult<Client> {
     Client::builder()
         .user_agent("MioProxy-Core-Updater/0.9")
         .connect_timeout(RELEASE_CONNECT_TIMEOUT)
         .timeout(RELEASE_REQUEST_TIMEOUT)
         .build()
-        .map_err(|error| format!("创建 Mihomo Release 检查客户端失败：{error}"))
+        .map_err(|error| {
+            crate::error::AppError::from(format!("创建 Mihomo Release 检查客户端失败：{error}"))
+        })
 }
 
-fn parse_sha256(digest: Option<&str>) -> Result<String, String> {
+fn parse_sha256(digest: Option<&str>) -> crate::error::AppResult<String> {
     let value = digest
         .and_then(|value| value.strip_prefix("sha256:"))
-        .ok_or_else(|| "官方 Mihomo Release 缺少 SHA-256 摘要，拒绝更新".to_string())?
+        .ok_or_else(|| {
+            crate::error::AppError::from(
+                "官方 Mihomo Release 缺少 SHA-256 摘要，拒绝更新".to_string(),
+            )
+        })?
         .trim()
         .to_ascii_lowercase();
     if value.len() != 64 || value.bytes().any(|byte| !byte.is_ascii_hexdigit()) {
-        return Err("官方 Mihomo Release 的 SHA-256 摘要格式无效，拒绝更新".to_string());
+        return Err(("官方 Mihomo Release 的 SHA-256 摘要格式无效，拒绝更新".to_string()).into());
     }
     Ok(value)
 }
 
-fn validate_download_url(raw: &str) -> Result<Url, String> {
+fn validate_download_url(raw: &str) -> crate::error::AppResult<Url> {
     let url = Url::parse(raw).map_err(|error| format!("Mihomo Release 下载地址无效：{error}"))?;
     let valid = url.scheme() == "https"
         && url.host_str() == Some("github.com")
@@ -500,7 +508,9 @@ fn validate_download_url(raw: &str) -> Result<Url, String> {
             .path()
             .starts_with("/MetaCubeX/mihomo/releases/download/");
     if !valid {
-        return Err("Mihomo Core 只允许从官方 GitHub Release 下载，已拒绝该地址".to_string());
+        return Err(
+            ("Mihomo Core 只允许从官方 GitHub Release 下载，已拒绝该地址".to_string()).into(),
+        );
     }
     Ok(url)
 }
@@ -520,14 +530,14 @@ fn is_candidate_asset(name: &str, compatible: bool) -> bool {
         && name.ends_with(".zip")
 }
 
-pub(crate) fn parse_release(body: &[u8]) -> Result<CoreRelease, String> {
+pub(crate) fn parse_release(body: &[u8]) -> crate::error::AppResult<CoreRelease> {
     if body.len() > MAX_RELEASE_JSON_BYTES {
-        return Err("Mihomo Release 元数据过大，拒绝解析".to_string());
+        return Err(("Mihomo Release 元数据过大，拒绝解析".to_string()).into());
     }
     let release: ReleaseResponse = serde_json::from_slice(body)
         .map_err(|error| format!("Mihomo Release 元数据无效：{error}"))?;
     if release.prerelease {
-        return Err("官方 Mihomo 最新 Release 是预发布版本，拒绝自动使用".to_string());
+        return Err(("官方 Mihomo 最新 Release 是预发布版本，拒绝自动使用".to_string()).into());
     }
     let version = crate::update::parse_version(&release.tag_name)?;
     let asset = release
@@ -540,7 +550,11 @@ pub(crate) fn parse_release(body: &[u8]) -> Result<CoreRelease, String> {
                 .iter()
                 .find(|asset| is_candidate_asset(&asset.name, false))
         })
-        .ok_or_else(|| "官方 Mihomo Release 没有 Windows x86_64 ZIP 包".to_string())?;
+        .ok_or_else(|| {
+            crate::error::AppError::from(
+                "官方 Mihomo Release 没有 Windows x86_64 ZIP 包".to_string(),
+            )
+        })?;
     Ok(CoreRelease {
         version,
         asset_name: asset.name.clone(),
@@ -554,11 +568,11 @@ async fn latest_release_at(
     endpoint: &str,
     current: Option<&str>,
     cooldown: &Mutex<ReleaseCheckCooldown>,
-) -> Result<Option<CoreRelease>, String> {
+) -> crate::error::AppResult<Option<CoreRelease>> {
     if let Some(wait) = active_cooldown(cooldown)? {
         let mut error = GitHubReleaseError::new(GitHubReleaseErrorKind::RateLimited);
         error.retry = Some(wait);
-        return Err(error.user_message());
+        return Err((error.user_message()).into());
     }
 
     let response = client
@@ -575,7 +589,7 @@ async fn latest_release_at(
         {
             record_cooldown(cooldown, wait)?;
         }
-        return Err(error.user_message());
+        return Err((error.user_message()).into());
     }
     let request_id = response
         .headers()
@@ -590,7 +604,7 @@ async fn latest_release_at(
     if body.truncated {
         let mut error = GitHubReleaseError::invalid("Mihomo Release 元数据过大，拒绝解析");
         error.evidence.request_id = request_id;
-        return Err(error.user_message());
+        return Err((error.user_message()).into());
     }
     let release = parse_release(&body.bytes).map_err(|detail| {
         let mut error = GitHubReleaseError::invalid(detail);
@@ -606,7 +620,9 @@ async fn latest_release_at(
     Ok(Some(release))
 }
 
-pub(crate) async fn latest_release(current: Option<&str>) -> Result<Option<CoreRelease>, String> {
+pub(crate) async fn latest_release(
+    current: Option<&str>,
+) -> crate::error::AppResult<Option<CoreRelease>> {
     let client = github_release_check_client()?;
     latest_release_at(
         &client,
@@ -623,42 +639,42 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-fn ensure_regular_file(path: &Path, label: &str) -> Result<(), String> {
+fn ensure_regular_file(path: &Path, label: &str) -> crate::error::AppResult<()> {
     let metadata =
         fs::symlink_metadata(path).map_err(|error| format!("读取 {label} 属性失败：{error}"))?;
     if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
-        return Err(format!("拒绝使用非普通文件形式的 {label}"));
+        return Err((format!("拒绝使用非普通文件形式的 {label}")).into());
     }
     Ok(())
 }
 
 #[cfg(windows)]
-fn ensure_not_reparse(path: &Path, label: &str) -> Result<(), String> {
+fn ensure_not_reparse(path: &Path, label: &str) -> crate::error::AppResult<()> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("读取 {label} 属性失败：{error}")),
+        Err(error) => return Err((format!("读取 {label} 属性失败：{error}")).into()),
     };
     if metadata.file_attributes() & 0x400 != 0 {
-        return Err(format!("拒绝使用 Reparse Point {label}"));
+        return Err((format!("拒绝使用 Reparse Point {label}")).into());
     }
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn ensure_not_reparse(path: &Path, label: &str) -> Result<(), String> {
+fn ensure_not_reparse(path: &Path, label: &str) -> crate::error::AppResult<()> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("读取 {label} 属性失败：{error}")),
+        Err(error) => return Err((format!("读取 {label} 属性失败：{error}")).into()),
     };
     if metadata.file_type().is_symlink() {
-        return Err(format!("拒绝使用符号链接 {label}"));
+        return Err((format!("拒绝使用符号链接 {label}")).into());
     }
     Ok(())
 }
 
-fn extract_core(bytes: &[u8]) -> Result<Vec<u8>, String> {
+fn extract_core(bytes: &[u8]) -> crate::error::AppResult<Vec<u8>> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| format!("Mihomo ZIP 包无效：{error}"))?;
     let mut candidate = None;
@@ -667,7 +683,7 @@ fn extract_core(bytes: &[u8]) -> Result<Vec<u8>, String> {
             .by_index(index)
             .map_err(|error| format!("读取 Mihomo ZIP 条目失败：{error}"))?;
         let Some(path) = file.enclosed_name() else {
-            return Err("Mihomo ZIP 包包含越界路径，拒绝解压".to_string());
+            return Err(("Mihomo ZIP 包包含越界路径，拒绝解压".to_string()).into());
         };
         let name = path
             .file_name()
@@ -678,7 +694,9 @@ fn extract_core(bytes: &[u8]) -> Result<Vec<u8>, String> {
             break;
         }
     }
-    let index = candidate.ok_or_else(|| "Mihomo ZIP 包中没有 mihomo.exe".to_string())?;
+    let index = candidate.ok_or_else(|| {
+        crate::error::AppError::from("Mihomo ZIP 包中没有 mihomo.exe".to_string())
+    })?;
     let file = archive
         .by_index(index)
         .map_err(|error| format!("读取 Mihomo Core 条目失败：{error}"))?;
@@ -687,7 +705,7 @@ fn extract_core(bytes: &[u8]) -> Result<Vec<u8>, String> {
         .read_to_end(&mut output)
         .map_err(|error| format!("解压 Mihomo Core 失败：{error}"))?;
     if output.len() > MAX_CORE_BINARY_BYTES {
-        return Err("Mihomo Core 文件过大，拒绝写入 staging".to_string());
+        return Err(("Mihomo Core 文件过大，拒绝写入 staging".to_string()).into());
     }
     Ok(output)
 }
@@ -695,7 +713,7 @@ fn extract_core(bytes: &[u8]) -> Result<Vec<u8>, String> {
 pub(crate) async fn download_to_staging(
     release: &CoreRelease,
     updates_dir: &Path,
-) -> Result<PathBuf, String> {
+) -> crate::error::AppResult<PathBuf> {
     fs::create_dir_all(updates_dir)
         .map_err(|error| format!("创建 Core staging 目录失败：{error}"))?;
     ensure_not_reparse(updates_dir, "Core staging 目录")?;
@@ -707,17 +725,17 @@ pub(crate) async fn download_to_staging(
         .await
         .map_err(|error| format!("下载 Mihomo Core 失败：{error}"))?;
     if !response.status().is_success() {
-        return Err(format!("下载 Mihomo Core 失败：HTTP {}", response.status()));
+        return Err((format!("下载 Mihomo Core 失败：HTTP {}", response.status())).into());
     }
     let body = response
         .bytes()
         .await
         .map_err(|error| format!("读取 Mihomo Core 下载内容失败：{error}"))?;
     if body.len() > MAX_CORE_ARCHIVE_BYTES {
-        return Err("Mihomo Core ZIP 包过大，拒绝写入 staging".to_string());
+        return Err(("Mihomo Core ZIP 包过大，拒绝写入 staging".to_string()).into());
     }
     if digest(&body) != release.sha256 {
-        return Err("Mihomo Core SHA-256 校验失败，拒绝安装".to_string());
+        return Err(("Mihomo Core SHA-256 校验失败，拒绝安装".to_string()).into());
     }
     let archive_path = updates_dir.join(&release.asset_name);
     crate::config::write_atomic(&archive_path, &body)?;
@@ -732,7 +750,7 @@ pub(crate) fn validate_config(
     staged_path: &Path,
     data_dir: &Path,
     config_path: &Path,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     ensure_regular_file(staged_path, "staged Mihomo Core")?;
     let output = Command::new(staged_path)
         .args(["-t", "-d"])
@@ -746,10 +764,11 @@ pub(crate) fn validate_config(
     }
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    Err(format!(
+    Err((format!(
         "Mihomo 配置校验失败：{}",
         if stderr.is_empty() { stdout } else { stderr }
     ))
+    .into())
 }
 
 #[derive(Debug, Clone)]
@@ -759,7 +778,10 @@ pub(crate) struct CoreBackup {
     pub had_original: bool,
 }
 
-pub(crate) fn replace_core(core_path: &Path, staged_path: &Path) -> Result<CoreBackup, String> {
+pub(crate) fn replace_core(
+    core_path: &Path,
+    staged_path: &Path,
+) -> crate::error::AppResult<CoreBackup> {
     ensure_regular_file(staged_path, "staged Mihomo Core")?;
     ensure_not_reparse(staged_path, "staged Mihomo Core")?;
     if core_path.exists() {
@@ -767,7 +789,7 @@ pub(crate) fn replace_core(core_path: &Path, staged_path: &Path) -> Result<CoreB
     }
     let parent = core_path
         .parent()
-        .ok_or_else(|| "无法确定 Mihomo Core 目录".to_string())?;
+        .ok_or_else(|| crate::error::AppError::from("无法确定 Mihomo Core 目录".to_string()))?;
     fs::create_dir_all(parent).map_err(|error| format!("创建 Mihomo Core 目录失败：{error}"))?;
     ensure_not_reparse(parent, "Mihomo Core 目录")?;
     let replacement = parent.join(".mihomo.exe.replacement");
@@ -778,7 +800,9 @@ pub(crate) fn replace_core(core_path: &Path, staged_path: &Path) -> Result<CoreB
     let _ = fs::remove_file(&replacement);
     if backup_path.exists() {
         ensure_regular_file(&backup_path, "旧 Mihomo Core 备份")?;
-        return Err("检测到未完成的 Mihomo Core 备份，已拒绝覆盖；请先完成启动恢复".to_string());
+        return Err(
+            ("检测到未完成的 Mihomo Core 备份，已拒绝覆盖；请先完成启动恢复".to_string()).into(),
+        );
     }
     fs::copy(staged_path, &replacement)
         .map_err(|error| format!("复制 Mihomo Core replacement 失败：{error}"))?;
@@ -786,7 +810,7 @@ pub(crate) fn replace_core(core_path: &Path, staged_path: &Path) -> Result<CoreB
     if had_original {
         if let Err(error) = fs::rename(core_path, &backup_path) {
             let _ = fs::remove_file(&replacement);
-            return Err(format!("保存旧 Mihomo Core 备份失败：{error}"));
+            return Err((format!("保存旧 Mihomo Core 备份失败：{error}")).into());
         }
     }
     if let Err(error) = fs::rename(&replacement, core_path) {
@@ -794,7 +818,7 @@ pub(crate) fn replace_core(core_path: &Path, staged_path: &Path) -> Result<CoreB
             let _ = fs::rename(&backup_path, core_path);
         }
         let _ = fs::remove_file(&replacement);
-        return Err(format!("替换 Mihomo Core 失败：{error}"));
+        return Err((format!("替换 Mihomo Core 失败：{error}")).into());
     }
     Ok(CoreBackup {
         core_path: core_path.to_path_buf(),
@@ -803,7 +827,7 @@ pub(crate) fn replace_core(core_path: &Path, staged_path: &Path) -> Result<CoreB
     })
 }
 
-pub(crate) fn rollback_core(backup: &CoreBackup) -> Result<(), String> {
+pub(crate) fn rollback_core(backup: &CoreBackup) -> crate::error::AppResult<()> {
     ensure_not_reparse(&backup.core_path, "当前 Mihomo Core")?;
     ensure_not_reparse(&backup.backup_path, "旧 Mihomo Core 备份")?;
     let _ = fs::remove_file(&backup.core_path);
@@ -814,7 +838,7 @@ pub(crate) fn rollback_core(backup: &CoreBackup) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn finalize_core(backup: &CoreBackup) -> Result<(), String> {
+pub(crate) fn finalize_core(backup: &CoreBackup) -> crate::error::AppResult<()> {
     if backup.had_original {
         ensure_not_reparse(&backup.backup_path, "旧 Mihomo Core 备份")?;
         fs::remove_file(&backup.backup_path)
@@ -823,7 +847,7 @@ pub(crate) fn finalize_core(backup: &CoreBackup) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn recover_orphaned_backup(core_path: &Path) -> Result<bool, String> {
+pub(crate) fn recover_orphaned_backup(core_path: &Path) -> crate::error::AppResult<bool> {
     let backup_path = core_path.with_file_name("mihomo.exe.backup");
     ensure_not_reparse(core_path, "当前 Mihomo Core")?;
     ensure_not_reparse(&backup_path, "旧 Mihomo Core 备份")?;
@@ -843,10 +867,14 @@ pub(crate) fn recover_orphaned_backup(core_path: &Path) -> Result<bool, String> 
 
 async fn require_service_status(
     app: &tauri::AppHandle,
-) -> Result<crate::service::ServiceStatusData, String> {
+) -> crate::error::AppResult<crate::service::ServiceStatusData> {
     crate::service::request_service_status(app)
         .await?
-        .ok_or_else(|| "Mihomo Core 更新必须由 MioProxy Service 管理，当前 IPC 不可用".to_string())
+        .ok_or_else(|| {
+            crate::error::AppError::from(
+                "Mihomo Core 更新必须由 MioProxy Service 管理，当前 IPC 不可用".to_string(),
+            )
+        })
 }
 
 #[tauri::command]
@@ -887,20 +915,21 @@ pub(crate) async fn mihomo_core_update_install(
             "MioProxy 已有更新或 Core 操作正在进行，拒绝并发修改".to_string(),
         ));
     }
-    let result = async {
+    let result: crate::error::AppResult<CoreUpdateStatus> = async {
         let Some(status) =
             crate::service::request_core_update(&app, crate::service::ServiceCommand::CoreInstall)
                 .await?
         else {
             return Err(
-                "Mihomo Core 更新必须由 MioProxy Service 管理，当前 IPC 不可用".to_string(),
+                ("Mihomo Core 更新必须由 MioProxy Service 管理，当前 IPC 不可用".to_string())
+                    .into(),
             );
         };
         Ok(status)
     }
     .await;
     lifecycle.updating.store(false, Ordering::SeqCst);
-    result.map_err(crate::error::AppError::update)
+    result.map_err(|e| crate::error::AppError::update(e.message().to_string()))
 }
 
 #[cfg(test)]

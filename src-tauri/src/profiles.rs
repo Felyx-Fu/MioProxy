@@ -34,36 +34,40 @@ pub struct Profile {
     pub node_count: Option<u32>,
 }
 
-fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path().app_data_dir().map_err(|e| e.to_string())
+fn data_dir(app: &AppHandle) -> crate::error::AppResult<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .map_err(|e| crate::error::AppError::from(e.to_string()))
 }
 
-fn profiles_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn profiles_path(app: &AppHandle) -> crate::error::AppResult<PathBuf> {
     Ok(data_dir(app)?.join("profiles.json"))
 }
 
-pub(crate) fn read_profiles(app: &AppHandle) -> Result<Vec<Profile>, String> {
+pub(crate) fn read_profiles(app: &AppHandle) -> crate::error::AppResult<Vec<Profile>> {
     let path = profiles_path(app)?;
     let Some(content) = crate::config::read_text_file_at(&path, "读取 Profile 数据")? else {
         return Ok(Vec::new());
     };
-    serde_json::from_str(&content).map_err(|e| format!("Profile 数据损坏：{e}"))
+    serde_json::from_str(&content)
+        .map_err(|e| crate::error::AppError::from(format!("Profile 数据损坏：{e}")))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    crate::config::write_atomic(path, bytes).map_err(String::from)
+fn write_atomic(path: &Path, bytes: &[u8]) -> crate::error::AppResult<()> {
+    crate::config::write_atomic(path, bytes)
 }
 
-fn write_profiles(app: &AppHandle, profiles: &[Profile]) -> Result<(), String> {
+fn write_profiles(app: &AppHandle, profiles: &[Profile]) -> crate::error::AppResult<()> {
     let content = serde_json::to_vec_pretty(profiles).map_err(|e| e.to_string())?;
     write_atomic(&profiles_path(app)?, &content)
 }
 
-fn validate_subscription_url(raw: &str) -> Result<String, String> {
+fn validate_subscription_url(raw: &str) -> crate::error::AppResult<String> {
     let value = raw.trim();
-    let url = Url::parse(value).map_err(|_| "订阅 URL 无效".to_string())?;
+    let url =
+        Url::parse(value).map_err(|_| crate::error::AppError::from("订阅 URL 无效".to_string()))?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        return Err("订阅 URL 必须是 http 或 https 地址".to_string());
+        return Err(("订阅 URL 必须是 http 或 https 地址".to_string()).into());
     }
     Ok(value.to_string())
 }
@@ -75,7 +79,7 @@ fn timestamp() -> u64 {
         .as_secs()
 }
 
-fn generate_profile_id() -> Result<String, String> {
+fn generate_profile_id() -> crate::error::AppResult<String> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| format!("生成 Profile ID 失败：{e}"))?;
     let suffix = crate::config::hex_encode(&random);
@@ -89,13 +93,13 @@ fn count_nodes(body: &str) -> Option<u32> {
         .map(|items| items.len() as u32)
 }
 
-fn staged_profile_path(data_dir: &Path, profile_id: &str) -> Result<PathBuf, String> {
+fn staged_profile_path(data_dir: &Path, profile_id: &str) -> crate::error::AppResult<PathBuf> {
     if profile_id.is_empty()
         || !profile_id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     {
-        return Err("Profile ID 无效，拒绝生成文件路径".to_string());
+        return Err(("Profile ID 无效，拒绝生成文件路径".to_string()).into());
     }
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|e| format!("生成 Profile 文件名失败：{e}"))?;
@@ -105,23 +109,20 @@ fn staged_profile_path(data_dir: &Path, profile_id: &str) -> Result<PathBuf, Str
         .join(format!("{profile_id}-{suffix}.yaml")))
 }
 
-fn remove_profile_file(data_dir: &Path, raw_path: &str) -> Result<(), String> {
+fn remove_profile_file(data_dir: &Path, raw_path: &str) -> crate::error::AppResult<()> {
     let path = Path::new(raw_path);
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err((error.to_string()).into()),
     };
     #[cfg(windows)]
     if metadata.file_attributes() & 0x400 != 0 {
-        return Err(format!(
-            "拒绝删除 Profile Reparse Point：{}",
-            path.display()
-        ));
+        return Err((format!("拒绝删除 Profile Reparse Point：{}", path.display())).into());
     }
     #[cfg(not(windows))]
     if metadata.file_type().is_symlink() {
-        return Err(format!("拒绝删除 Profile 符号链接：{}", path.display()));
+        return Err((format!("拒绝删除 Profile 符号链接：{}", path.display())).into());
     }
 
     let profiles_root = fs::canonicalize(data_dir.join("profiles"))
@@ -129,9 +130,9 @@ fn remove_profile_file(data_dir: &Path, raw_path: &str) -> Result<(), String> {
     let canonical_path =
         fs::canonicalize(path).map_err(|e| format!("解析 Profile 文件失败：{e}"))?;
     if !canonical_path.starts_with(&profiles_root) {
-        return Err("Profile 文件必须位于应用数据目录的 profiles 文件夹内".to_string());
+        return Err(("Profile 文件必须位于应用数据目录的 profiles 文件夹内".to_string()).into());
     }
-    fs::remove_file(path).map_err(|e| e.to_string())
+    fs::remove_file(path).map_err(|e| crate::error::AppError::from(e.to_string()))
 }
 
 fn same_profile_revision(current: &Profile, expected: &Profile) -> bool {
@@ -147,13 +148,15 @@ fn commit_download_metadata(
     path: &Path,
     updated_at: u64,
     node_count: Option<u32>,
-) -> Result<(Profile, Option<String>), String> {
+) -> crate::error::AppResult<(Profile, Option<String>)> {
     let current = profiles
         .iter_mut()
         .find(|profile| profile.id == expected.id)
-        .ok_or_else(|| "Profile 已在下载期间删除，已取消更新".to_string())?;
+        .ok_or_else(|| {
+            crate::error::AppError::from("Profile 已在下载期间删除，已取消更新".to_string())
+        })?;
     if !same_profile_revision(current, expected) {
-        return Err("Profile 已在下载期间被其他操作更新，请重试".to_string());
+        return Err(("Profile 已在下载期间被其他操作更新，请重试".to_string()).into());
     }
     let previous_path = current.file_path.replace(path.display().to_string());
     current.updated_at = Some(updated_at);
@@ -202,11 +205,13 @@ fn set_alpn(map: &mut Mapping, url: &Url) {
     }
 }
 
-fn decode_userinfo(value: &str, kind: &str, index: usize) -> Result<String, String> {
+fn decode_userinfo(value: &str, kind: &str, index: usize) -> crate::error::AppResult<String> {
     percent_decode_str(value)
         .decode_utf8()
         .map(|decoded| decoded.into_owned())
-        .map_err(|_| format!("第 {index} 个 {kind} 节点用户信息不是有效 UTF-8"))
+        .map_err(|_| {
+            crate::error::AppError::from(format!("第 {index} 个 {kind} 节点用户信息不是有效 UTF-8"))
+        })
 }
 
 fn decode_base64_any(value: &str) -> Option<Vec<u8>> {
@@ -252,14 +257,20 @@ fn unique_proxy_name(
     unreachable!("the suffix loop always returns a unique name")
 }
 
-fn proxy_name(url: &Url, index: usize, used_names: &mut HashSet<String>) -> Result<String, String> {
+fn proxy_name(
+    url: &Url,
+    index: usize,
+    used_names: &mut HashSet<String>,
+) -> crate::error::AppResult<String> {
     let candidate = url
         .fragment()
         .map(|fragment| {
             percent_decode_str(fragment)
                 .decode_utf8()
                 .map(|decoded| decoded.into_owned())
-                .map_err(|_| format!("第 {index} 个订阅节点名称不是有效 UTF-8"))
+                .map_err(|_| {
+                    crate::error::AppError::from(format!("第 {index} 个订阅节点名称不是有效 UTF-8"))
+                })
         })
         .transpose()?;
     Ok(unique_proxy_name(candidate, index, used_names))
@@ -304,11 +315,13 @@ fn skip_cert_verify(url: &Url) -> bool {
     query_bool(url, "allowInsecure").or_else(|| query_bool(url, "insecure")) == Some(true)
 }
 
-fn proxy_base(url: &Url, name: String, proxy_type: &str) -> Result<Mapping, String> {
+fn proxy_base(url: &Url, name: String, proxy_type: &str) -> crate::error::AppResult<Mapping> {
     let server = url
         .host_str()
-        .ok_or_else(|| "订阅节点缺少服务器地址".to_string())?;
-    let port = url.port().ok_or_else(|| "订阅节点缺少端口".to_string())?;
+        .ok_or_else(|| crate::error::AppError::from("订阅节点缺少服务器地址".to_string()))?;
+    let port = url
+        .port()
+        .ok_or_else(|| crate::error::AppError::from("订阅节点缺少端口".to_string()))?;
     let mut map = Mapping::new();
     set_string(&mut map, "name", name);
     set_string(&mut map, "type", proxy_type);
@@ -317,7 +330,7 @@ fn proxy_base(url: &Url, name: String, proxy_type: &str) -> Result<Mapping, Stri
     Ok(map)
 }
 
-fn apply_ss_plugin(map: &mut Mapping, plugin: &str, index: usize) -> Result<(), String> {
+fn apply_ss_plugin(map: &mut Mapping, plugin: &str, index: usize) -> crate::error::AppResult<()> {
     let mut parts = plugin.split(';');
     let name = parts.next().unwrap_or_default().trim();
     let mut options: Vec<(String, Option<String>)> = Vec::new();
@@ -376,9 +389,7 @@ fn apply_ss_plugin(map: &mut Mapping, plugin: &str, index: usize) -> Result<(), 
             map.insert(value_key("plugin-opts"), Value::Mapping(opts));
             Ok(())
         }
-        other => Err(format!(
-            "第 {index} 个 Shadowsocks 节点插件暂不支持：{other}"
-        )),
+        other => Err((format!("第 {index} 个 Shadowsocks 节点插件暂不支持：{other}")).into()),
     }
 }
 
@@ -386,7 +397,7 @@ fn parse_shadowsocks(
     line: &str,
     index: usize,
     used_names: &mut HashSet<String>,
-) -> Result<Value, String> {
+) -> crate::error::AppResult<Value> {
     let rest = &line[line.find("://").map(|pos| pos + 3).unwrap_or(0)..];
     let (body, fragment) = match rest.split_once('#') {
         Some((body, fragment)) => (body, Some(fragment.to_string())),
@@ -442,7 +453,7 @@ fn parse_shadowsocks(
             .ok_or_else(|| format!("第 {index} 个 Shadowsocks 节点缺少加密方式或密码"))?
     };
     if method.trim().is_empty() || password.is_empty() {
-        return Err(format!("第 {index} 个 Shadowsocks 节点缺少加密方式或密码"));
+        return Err((format!("第 {index} 个 Shadowsocks 节点缺少加密方式或密码")).into());
     }
     set_string(&mut map, "cipher", method);
     set_string(&mut map, "password", password);
@@ -465,7 +476,7 @@ fn parse_vmess(
     line: &str,
     index: usize,
     used_names: &mut HashSet<String>,
-) -> Result<Value, String> {
+) -> crate::error::AppResult<Value> {
     let rest = &line[line.find("://").map(|pos| pos + 3).unwrap_or(0)..];
     let (body, fragment) = match rest.split_once('#') {
         Some((body, fragment)) => (body, Some(fragment.to_string())),
@@ -478,7 +489,7 @@ fn parse_vmess(
         let mut map = proxy_base(&url, name, "vmess")?;
         let uuid = decode_userinfo(url.username(), "VMess", index)?;
         if uuid.is_empty() {
-            return Err(format!("第 {index} 个 VMess 节点缺少 UUID"));
+            return Err((format!("第 {index} 个 VMess 节点缺少 UUID")).into());
         }
         set_string(&mut map, "uuid", uuid);
         map.insert(value_key("alterId"), Value::Number(0.into()));
@@ -654,7 +665,7 @@ fn parse_vmess(
                 }
             }
         }
-        other => return Err(format!("第 {index} 个 VMess 节点传输方式暂不支持：{other}")),
+        other => return Err((format!("第 {index} 个 VMess 节点传输方式暂不支持：{other}")).into()),
     }
     Ok(Value::Mapping(map))
 }
@@ -663,7 +674,7 @@ fn parse_proxy_uri(
     line: &str,
     index: usize,
     used_names: &mut HashSet<String>,
-) -> Result<Value, String> {
+) -> crate::error::AppResult<Value> {
     let scheme_hint = line
         .split("://")
         .next()
@@ -683,7 +694,7 @@ fn parse_proxy_uri(
             let mut map = proxy_base(&url, name, "vless")?;
             let uuid = decode_userinfo(url.username(), "VLESS", index)?;
             if uuid.is_empty() {
-                return Err(format!("第 {index} 个 VLESS 节点缺少 UUID"));
+                return Err((format!("第 {index} 个 VLESS 节点缺少 UUID")).into());
             }
             set_string(&mut map, "uuid", uuid);
             set_bool(&mut map, "udp", true);
@@ -755,7 +766,7 @@ fn parse_proxy_uri(
                 None => decode_userinfo(url.username(), "Hysteria2", index)?,
             };
             if password.is_empty() {
-                return Err(format!("第 {index} 个 Hysteria2 节点缺少密码"));
+                return Err((format!("第 {index} 个 Hysteria2 节点缺少密码")).into());
             }
             set_string(&mut map, "password", password);
             if let Some(value) = query_value(&url, "sni") {
@@ -790,7 +801,7 @@ fn parse_proxy_uri(
             let has_credentials =
                 !uuid.is_empty() && password.as_deref().is_some_and(|value| !value.is_empty());
             if !has_credentials && token.is_none() {
-                return Err(format!("第 {index} 个 TUIC 节点缺少 UUID 或密码"));
+                return Err((format!("第 {index} 个 TUIC 节点缺少 UUID 或密码")).into());
             }
             if has_credentials {
                 set_string(&mut map, "uuid", uuid);
@@ -824,7 +835,7 @@ fn parse_proxy_uri(
             let mut map = proxy_base(&url, name, "trojan")?;
             let password = decode_userinfo(url.username(), "Trojan", index)?;
             if password.is_empty() {
-                return Err(format!("第 {index} 个 Trojan 节点缺少密码"));
+                return Err((format!("第 {index} 个 Trojan 节点缺少密码")).into());
             }
             set_string(&mut map, "password", password);
             set_bool(&mut map, "udp", true);
@@ -845,7 +856,7 @@ fn parse_proxy_uri(
             let mut map = proxy_base(&url, name, "anytls")?;
             let password = decode_userinfo(url.username(), "AnyTLS", index)?;
             if password.is_empty() {
-                return Err(format!("第 {index} 个 AnyTLS 节点缺少密码"));
+                return Err((format!("第 {index} 个 AnyTLS 节点缺少密码")).into());
             }
             set_string(&mut map, "password", password);
             set_bool(&mut map, "udp", true);
@@ -931,7 +942,7 @@ fn parse_proxy_uri(
             let mut map = proxy_base(&url, name, "wireguard")?;
             let private_key = decode_userinfo(url.username(), "WireGuard", index)?;
             if private_key.is_empty() {
-                return Err(format!("第 {index} 个 WireGuard 节点缺少私钥"));
+                return Err((format!("第 {index} 个 WireGuard 节点缺少私钥")).into());
             }
             set_string(&mut map, "private-key", private_key);
             let public_key = query_value(&url, "publickey")
@@ -973,7 +984,7 @@ fn parse_proxy_uri(
             let mut map = proxy_base(&url, name, "snell")?;
             let psk = decode_userinfo(url.username(), "Snell", index)?;
             if psk.is_empty() {
-                return Err(format!("第 {index} 个 Snell 节点缺少 PSK"));
+                return Err((format!("第 {index} 个 Snell 节点缺少 PSK")).into());
             }
             set_string(&mut map, "psk", psk);
             if let Some(version) = query_value(&url, "version").and_then(|v| v.parse::<i64>().ok())
@@ -991,12 +1002,12 @@ fn parse_proxy_uri(
             set_bool(&mut map, "udp", true);
             map
         }
-        _ => return Err(format!("订阅节点协议暂不支持：{scheme}")),
+        _ => return Err((format!("订阅节点协议暂不支持：{scheme}")).into()),
     };
     Ok(Value::Mapping(map))
 }
 
-fn uri_subscription_to_yaml(source: &str) -> Result<String, String> {
+fn uri_subscription_to_yaml(source: &str) -> crate::error::AppResult<String> {
     let mut proxies = Vec::new();
     let mut used_names = HashSet::new();
     used_names.insert("DIRECT".to_string());
@@ -1008,7 +1019,7 @@ fn uri_subscription_to_yaml(source: &str) -> Result<String, String> {
         proxies.push(parse_proxy_uri(line, offset + 1, &mut used_names)?);
     }
     if proxies.is_empty() {
-        return Err("订阅中没有可用节点".to_string());
+        return Err(("订阅中没有可用节点".to_string()).into());
     }
 
     let proxy_names = proxies
@@ -1051,10 +1062,11 @@ fn uri_subscription_to_yaml(source: &str) -> Result<String, String> {
         ]),
     );
     root.insert(value_key("dns"), Value::Mapping(dns));
-    serde_yaml::to_string(&Value::Mapping(root)).map_err(|e| format!("生成订阅 YAML 失败：{e}"))
+    serde_yaml::to_string(&Value::Mapping(root))
+        .map_err(|e| crate::error::AppError::from(format!("生成订阅 YAML 失败：{e}")))
 }
 
-fn decode_subscription_source(body: &str) -> Result<String, String> {
+fn decode_subscription_source(body: &str) -> crate::error::AppResult<String> {
     let trimmed = body.trim();
     if trimmed.lines().any(|line| line.contains("://")) {
         return Ok(trimmed.to_string());
@@ -1072,11 +1084,16 @@ fn decode_subscription_source(body: &str) -> Result<String, String> {
     ]
     .into_iter()
     .find_map(Result::ok)
-    .ok_or_else(|| "订阅格式不是 Mihomo YAML 或可识别的 Base64 节点列表".to_string())?;
-    String::from_utf8(decoded).map_err(|_| "订阅 Base64 内容不是 UTF-8 文本".to_string())
+    .ok_or_else(|| {
+        crate::error::AppError::from(
+            "订阅格式不是 Mihomo YAML 或可识别的 Base64 节点列表".to_string(),
+        )
+    })?;
+    String::from_utf8(decoded)
+        .map_err(|_| crate::error::AppError::from("订阅 Base64 内容不是 UTF-8 文本".to_string()))
 }
 
-fn normalize_subscription_body(body: &str) -> Result<String, String> {
+fn normalize_subscription_body(body: &str) -> crate::error::AppResult<String> {
     if let Ok(value) = serde_yaml::from_str::<Value>(body) {
         if value.is_mapping() {
             return Ok(body.to_string());
@@ -1141,7 +1158,7 @@ pub async fn profile_download(app: AppHandle, id: String) -> crate::error::AppRe
         read_profiles(&app)?
             .into_iter()
             .find(|profile| profile.id == id)
-            .ok_or_else(|| "找不到这个 Profile".to_string())?
+            .ok_or_else(|| crate::error::AppError::from("找不到这个 Profile".to_string()))?
     };
 
     let client = Client::builder()
@@ -1231,7 +1248,7 @@ pub async fn profile_remove(app: AppHandle, id: String) -> Result<(), crate::err
     let index = profiles
         .iter()
         .position(|profile| profile.id == id)
-        .ok_or_else(|| "找不到这个 Profile".to_string())?;
+        .ok_or_else(|| crate::error::AppError::from("找不到这个 Profile".to_string()))?;
     let previous_path = profiles[index].file_path.clone();
     profiles.remove(index);
     let active_was_removed =

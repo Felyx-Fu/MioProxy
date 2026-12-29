@@ -29,11 +29,11 @@ pub(crate) fn register_app_handle(app: &AppHandle) {
     let _ = APP_HANDLE.set(app.clone());
 }
 
-fn registered_app_handle() -> Result<AppHandle, String> {
+fn registered_app_handle() -> crate::error::AppResult<AppHandle> {
     APP_HANDLE
         .get()
         .cloned()
-        .ok_or_else(|| "MioProxy AppHandle 尚未初始化".to_string())
+        .ok_or_else(|| crate::error::AppError::from("MioProxy AppHandle 尚未初始化".to_string()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,7 +101,7 @@ pub(crate) struct UpdateMetadata {
     raw_json: serde_json::Value,
 }
 
-fn checkpoint_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+fn checkpoint_path<R: Runtime>(app: &AppHandle<R>) -> crate::error::AppResult<PathBuf> {
     Ok(app
         .path()
         .app_data_dir()
@@ -109,7 +109,7 @@ fn checkpoint_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
         .join(CHECKPOINT_FILE))
 }
 
-fn preferences_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+fn preferences_path<R: Runtime>(app: &AppHandle<R>) -> crate::error::AppResult<PathBuf> {
     Ok(app
         .path()
         .app_data_dir()
@@ -117,65 +117,66 @@ fn preferences_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
         .join(PREFERENCES_FILE))
 }
 
-fn read_preferences_at(path: &Path) -> Result<UpdatePreferences, String> {
+fn read_preferences_at(path: &Path) -> crate::error::AppResult<UpdatePreferences> {
     let Some(content) = config::read_text_file_at(path, "读取更新设置")? else {
         return Ok(UpdatePreferences::default());
     };
-    serde_json::from_str(&content).map_err(|error| format!("更新设置格式无效：{error}"))
+    serde_json::from_str(&content)
+        .map_err(|error| crate::error::AppError::from(format!("更新设置格式无效：{error}")))
 }
 
-fn write_preferences_at(path: &Path, preferences: &UpdatePreferences) -> Result<(), String> {
+fn write_preferences_at(
+    path: &Path,
+    preferences: &UpdatePreferences,
+) -> crate::error::AppResult<()> {
     let bytes = serde_json::to_vec_pretty(preferences)
         .map_err(|error| format!("序列化更新设置失败：{error}"))?;
-    config::write_atomic(path, &bytes).map_err(String::from)
+    config::write_atomic(path, &bytes)
 }
 
-fn read_checkpoint_at(path: &Path) -> Result<Option<UpdateCheckpoint>, String> {
+fn read_checkpoint_at(path: &Path) -> crate::error::AppResult<Option<UpdateCheckpoint>> {
     let Some(content) = config::read_text_file_at(path, "读取更新检查点")? else {
         return Ok(None);
     };
-    serde_json::from_str(&content)
-        .map(Some)
-        .map_err(|error| format!("更新检查点格式无效：{error}；不会继续执行更新恢复"))
+    serde_json::from_str(&content).map(Some).map_err(|error| {
+        crate::error::AppError::from(format!("更新检查点格式无效：{error}；不会继续执行更新恢复"))
+    })
 }
 
-fn write_checkpoint_at(path: &Path, checkpoint: &UpdateCheckpoint) -> Result<(), String> {
+fn write_checkpoint_at(path: &Path, checkpoint: &UpdateCheckpoint) -> crate::error::AppResult<()> {
     let bytes = serde_json::to_vec_pretty(checkpoint)
         .map_err(|error| format!("序列化更新检查点失败：{error}"))?;
-    config::write_atomic(path, &bytes).map_err(String::from)
+    config::write_atomic(path, &bytes)
 }
 
-fn clear_checkpoint_at(path: &Path) -> Result<(), String> {
-    config::remove_file(path, "删除更新检查点").map_err(String::from)
+fn clear_checkpoint_at(path: &Path) -> crate::error::AppResult<()> {
+    config::remove_file(path, "删除更新检查点")
 }
 
-pub(crate) fn parse_version(value: &str) -> Result<Version, String> {
+pub(crate) fn parse_version(value: &str) -> crate::error::AppResult<Version> {
     Version::parse(value.trim().trim_start_matches('v'))
-        .map_err(|error| format!("版本号无效：{value}（{error}）"))
+        .map_err(|error| crate::error::AppError::from(format!("版本号无效：{value}（{error}）")))
 }
 
-pub(crate) fn ensure_upgrade(current: &str, target: &str) -> Result<(), String> {
+pub(crate) fn ensure_upgrade(current: &str, target: &str) -> crate::error::AppResult<()> {
     let current = parse_version(current)?;
     let target = parse_version(target)?;
     if target <= current {
-        return Err(format!(
-            "拒绝安装非升级版本：当前 {}，目标 {}",
-            current, target
-        ));
+        return Err((format!("拒绝安装非升级版本：当前 {}，目标 {}", current, target)).into());
     }
     Ok(())
 }
 
 pub(crate) fn checkpoint_for_app<R: Runtime>(
     app: &AppHandle<R>,
-) -> Result<Option<UpdateCheckpoint>, String> {
+) -> crate::error::AppResult<Option<UpdateCheckpoint>> {
     read_checkpoint_at(&checkpoint_path(app)?)
 }
 
 pub(crate) fn write_checkpoint(
     app: &AppHandle,
     checkpoint: &UpdateCheckpoint,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     write_checkpoint_at(&checkpoint_path(app)?, checkpoint)
 }
 
@@ -209,16 +210,22 @@ fn checkpoint_recovery(checkpoint: &UpdateCheckpoint) -> CheckpointRecovery {
     CheckpointRecovery::NoAction
 }
 
-pub(crate) fn mark_phase<R: Runtime>(app: &AppHandle<R>, phase: UpdatePhase) -> Result<(), String> {
+pub(crate) fn mark_phase<R: Runtime>(
+    app: &AppHandle<R>,
+    phase: UpdatePhase,
+) -> crate::error::AppResult<()> {
     let path = checkpoint_path(app)?;
     let Some(mut checkpoint) = read_checkpoint_at(&path)? else {
-        return Err("更新检查点不存在，拒绝修改更新阶段".to_string());
+        return Err(("更新检查点不存在，拒绝修改更新阶段".to_string()).into());
     };
     checkpoint.phase = phase;
     write_checkpoint_at(&path, &checkpoint)
 }
 
-pub(crate) fn mark_failed<R: Runtime>(app: &AppHandle<R>, error: &str) -> Result<(), String> {
+pub(crate) fn mark_failed<R: Runtime>(
+    app: &AppHandle<R>,
+    error: &str,
+) -> crate::error::AppResult<()> {
     let path = checkpoint_path(app)?;
     if let Some(mut checkpoint) = read_checkpoint_at(&path)? {
         checkpoint.phase = UpdatePhase::Failed;
@@ -227,10 +234,12 @@ pub(crate) fn mark_failed<R: Runtime>(app: &AppHandle<R>, error: &str) -> Result
     if let Some(lifecycle) = app.try_state::<AppLifecycle>() {
         lifecycle.updating.store(false, Ordering::SeqCst);
     }
-    Err(error.to_string())
+    Err((error.to_string()).into())
 }
 
-pub(crate) fn recover_checkpoint<R: Runtime>(app: &AppHandle<R>) -> Result<Option<String>, String> {
+pub(crate) fn recover_checkpoint<R: Runtime>(
+    app: &AppHandle<R>,
+) -> crate::error::AppResult<Option<String>> {
     let path = checkpoint_path(app)?;
     let Some(checkpoint) = read_checkpoint_at(&path)? else {
         return Ok(None);
@@ -409,7 +418,9 @@ fn tun_runtime_state_for_update(
     }
 }
 
-async fn capture_runtime_snapshot(app: &AppHandle) -> Result<UpdateRuntimeSnapshot, String> {
+async fn capture_runtime_snapshot(
+    app: &AppHandle,
+) -> crate::error::AppResult<UpdateRuntimeSnapshot> {
     let service = crate::service::request_service_status_for_update(app).await?;
     let service_state = service_runtime_state(&service);
     let (gui_tun_was_enabled, gui_tun_profile_id) = if service_state.installed {
@@ -438,7 +449,7 @@ async fn capture_runtime_snapshot(app: &AppHandle) -> Result<UpdateRuntimeSnapsh
     })
 }
 
-async fn recover_after_update_failure(app: &AppHandle) -> Result<(), String> {
+async fn recover_after_update_failure(app: &AppHandle) -> crate::error::AppResult<()> {
     let Some(checkpoint) = checkpoint_for_app(app)? else {
         return Ok(());
     };
@@ -452,7 +463,7 @@ fn should_restore_service_after_update(checkpoint: &UpdateCheckpoint) -> bool {
 async fn restore_previous_state(
     app: &AppHandle,
     checkpoint: &UpdateCheckpoint,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     let mut errors = Vec::new();
 
     if should_restore_service_after_update(checkpoint) {
@@ -515,7 +526,7 @@ async fn restore_previous_state(
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(errors.join("；"))
+        Err((errors.join("；")).into())
     }
 }
 
@@ -563,13 +574,13 @@ pub(crate) async fn update_prepare(
         crate::mihomo::stop_owned_for_update(&app).await?;
         crate::service::verify_stopped_for_update()?;
         if crate::tun::is_active(&app) {
-            return Err("GUI TUN 仍处于活动状态，拒绝启动更新安装器".to_string());
+            return Err(("GUI TUN 仍处于活动状态，拒绝启动更新安装器".to_string()).into());
         }
         if crate::mihomo::owns_core(&app) {
-            return Err("GUI 仍拥有 Mihomo 子进程，拒绝启动更新安装器".to_string());
+            return Err(("GUI 仍拥有 Mihomo 子进程，拒绝启动更新安装器".to_string()).into());
         }
         if crate::system_proxy::is_enabled_for_update(&app)? {
-            return Err("System Proxy 仍处于开启状态，拒绝启动更新安装器".to_string());
+            return Err(("System Proxy 仍处于开启状态，拒绝启动更新安装器".to_string()).into());
         }
         mark_phase(&app, UpdatePhase::Installing)
     }
@@ -596,22 +607,24 @@ pub(crate) async fn update_prepare(
     update_status(app).await
 }
 
-pub(crate) fn before_updater_exit(app: &AppHandle) -> Result<(), String> {
-    let checkpoint = checkpoint_for_app(app)?
-        .ok_or_else(|| "更新检查点不存在，拒绝启动更新安装器".to_string())?;
+pub(crate) fn before_updater_exit(app: &AppHandle) -> crate::error::AppResult<()> {
+    let checkpoint = checkpoint_for_app(app)?.ok_or_else(|| {
+        crate::error::AppError::from("更新检查点不存在，拒绝启动更新安装器".to_string())
+    })?;
     if checkpoint.phase != UpdatePhase::Installing {
-        return Err(format!(
+        return Err((format!(
             "更新检查点阶段为 {:?}，不是 installing，拒绝启动更新安装器",
             checkpoint.phase
-        ));
+        ))
+        .into());
     }
     crate::system_proxy::disable_for_update(app)?;
     crate::service::verify_stopped_for_update()?;
     if crate::tun::is_active(app) {
-        return Err("更新安装器启动前检测到 GUI TUN 仍活动".to_string());
+        return Err(("更新安装器启动前检测到 GUI TUN 仍活动".to_string()).into());
     }
     if crate::mihomo::owns_core(app) {
-        return Err("更新安装器启动前检测到 GUI 仍拥有 Mihomo".to_string());
+        return Err(("更新安装器启动前检测到 GUI 仍拥有 Mihomo".to_string()).into());
     }
     mark_phase(app, UpdatePhase::Restarting)
 }

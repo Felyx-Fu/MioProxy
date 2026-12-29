@@ -156,6 +156,12 @@ impl std::error::Error for AppError {}
 
 /// Lets existing `&str`-taking helpers (diagnostics notes, classifiers)
 /// accept `&AppError` without churn at every call site.
+impl AsRef<str> for AppError {
+    fn as_ref(&self) -> &str {
+        self.message()
+    }
+}
+
 impl std::ops::Deref for AppError {
     type Target = str;
     fn deref(&self) -> &str {
