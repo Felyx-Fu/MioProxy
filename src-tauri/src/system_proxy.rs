@@ -73,16 +73,16 @@ pub enum ProxyWindowsState {
     External,
 }
 
-fn settings_key() -> Result<RegKey, String> {
+fn settings_key() -> crate::error::AppResult<RegKey> {
     RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags(
             INTERNET_SETTINGS_PATH,
             winreg::enums::KEY_READ | winreg::enums::KEY_WRITE,
         )
-        .map_err(|e| format!("读取 Windows 代理设置失败：{e}"))
+        .map_err(|e| crate::error::AppError::from(format!("读取 Windows 代理设置失败：{e}")))
 }
 
-fn read_snapshot() -> Result<ProxySnapshot, String> {
+fn read_snapshot() -> crate::error::AppResult<ProxySnapshot> {
     let key = settings_key()?;
     Ok(ProxySnapshot {
         proxy_enable: key.get_value("ProxyEnable").ok(),
@@ -94,23 +94,28 @@ fn read_snapshot() -> Result<ProxySnapshot, String> {
     })
 }
 
-fn delete_value(key: &RegKey, name: &str) -> Result<(), String> {
+fn delete_value(key: &RegKey, name: &str) -> crate::error::AppResult<()> {
     match key.delete_value(name) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("删除 Windows 代理设置 {name} 失败：{error}")),
+        Err(error) => Err((format!("删除 Windows 代理设置 {name} 失败：{error}")).into()),
     }
 }
 
-fn write_optional_string(key: &RegKey, name: &str, value: &Option<String>) -> Result<(), String> {
+fn write_optional_string(
+    key: &RegKey,
+    name: &str,
+    value: &Option<String>,
+) -> crate::error::AppResult<()> {
     if let Some(value) = value {
-        key.set_value(name, value).map_err(|e| e.to_string())
+        key.set_value(name, value)
+            .map_err(|e| crate::error::AppError::from(e.to_string()))
     } else {
         delete_value(key, name)
     }
 }
 
-fn write_snapshot(snapshot: &ProxySnapshot) -> Result<(), String> {
+fn write_snapshot(snapshot: &ProxySnapshot) -> crate::error::AppResult<()> {
     let key = settings_key()?;
     if let Some(value) = snapshot.proxy_enable {
         key.set_value("ProxyEnable", &value)
@@ -131,7 +136,10 @@ fn write_snapshot(snapshot: &ProxySnapshot) -> Result<(), String> {
     Ok(())
 }
 
-fn write_mioproxy_settings(mixed_port: u16, original: &ProxySnapshot) -> Result<(), String> {
+fn write_mioproxy_settings(
+    mixed_port: u16,
+    original: &ProxySnapshot,
+) -> crate::error::AppResult<()> {
     let key = settings_key()?;
     key.set_value("ProxyEnable", &1u32)
         .map_err(|e| e.to_string())?;
@@ -150,7 +158,7 @@ fn write_mioproxy_settings(mixed_port: u16, original: &ProxySnapshot) -> Result<
     Ok(())
 }
 
-fn notify_settings_changed() -> Result<(), String> {
+fn notify_settings_changed() -> crate::error::AppResult<()> {
     unsafe {
         if InternetSetOptionW(
             std::ptr::null_mut(),
@@ -159,10 +167,11 @@ fn notify_settings_changed() -> Result<(), String> {
             0,
         ) == 0
         {
-            return Err(format!(
+            return Err((format!(
                 "通知 Windows 代理设置变更失败：{}",
                 io::Error::last_os_error()
-            ));
+            ))
+            .into());
         }
         if InternetSetOptionW(
             std::ptr::null_mut(),
@@ -171,16 +180,15 @@ fn notify_settings_changed() -> Result<(), String> {
             0,
         ) == 0
         {
-            return Err(format!(
-                "刷新 Windows 代理设置失败：{}",
-                io::Error::last_os_error()
-            ));
+            return Err(
+                (format!("刷新 Windows 代理设置失败：{}", io::Error::last_os_error())).into(),
+            );
         }
     }
     Ok(())
 }
 
-fn state_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn state_path(app: &AppHandle) -> crate::error::AppResult<PathBuf> {
     Ok(app
         .path()
         .app_data_dir()
@@ -188,7 +196,7 @@ fn state_path(app: &AppHandle) -> Result<PathBuf, String> {
         .join("system-proxy-state.json"))
 }
 
-fn update_state_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn update_state_path(app: &AppHandle) -> crate::error::AppResult<PathBuf> {
     Ok(app
         .path()
         .app_data_dir()
@@ -196,19 +204,22 @@ fn update_state_path(app: &AppHandle) -> Result<PathBuf, String> {
         .join(UPDATE_SNAPSHOT_FILE))
 }
 
-fn persist_snapshot(app: &AppHandle, snapshot: &ProxySnapshot) -> Result<(), String> {
+fn persist_snapshot(app: &AppHandle, snapshot: &ProxySnapshot) -> crate::error::AppResult<()> {
     let path = state_path(app)?;
     let bytes = serde_json::to_vec_pretty(snapshot).map_err(|e| e.to_string())?;
-    crate::config::write_atomic(&path, &bytes).map_err(String::from)
+    crate::config::write_atomic(&path, &bytes)
 }
 
-fn persist_update_snapshot(app: &AppHandle, snapshot: &ProxySnapshot) -> Result<(), String> {
+fn persist_update_snapshot(
+    app: &AppHandle,
+    snapshot: &ProxySnapshot,
+) -> crate::error::AppResult<()> {
     let path = update_state_path(app)?;
     let bytes = serde_json::to_vec_pretty(snapshot).map_err(|e| e.to_string())?;
-    crate::config::write_atomic(&path, &bytes).map_err(String::from)
+    crate::config::write_atomic(&path, &bytes)
 }
 
-fn read_persisted_snapshot(app: &AppHandle) -> Result<Option<ProxySnapshot>, String> {
+fn read_persisted_snapshot(app: &AppHandle) -> crate::error::AppResult<Option<ProxySnapshot>> {
     let path = state_path(app)?;
     let Some(content) = crate::config::read_text_file_at(&path, "读取代理状态恢复文件")?
     else {
@@ -216,10 +227,10 @@ fn read_persisted_snapshot(app: &AppHandle) -> Result<Option<ProxySnapshot>, Str
     };
     serde_json::from_str(&content)
         .map(Some)
-        .map_err(|e| format!("代理状态恢复文件损坏：{e}"))
+        .map_err(|e| crate::error::AppError::from(format!("代理状态恢复文件损坏：{e}")))
 }
 
-fn read_update_snapshot(app: &AppHandle) -> Result<Option<ProxySnapshot>, String> {
+fn read_update_snapshot(app: &AppHandle) -> crate::error::AppResult<Option<ProxySnapshot>> {
     let path = update_state_path(app)?;
     let Some(content) = crate::config::read_text_file_at(&path, "读取更新代理恢复文件")?
     else {
@@ -227,17 +238,17 @@ fn read_update_snapshot(app: &AppHandle) -> Result<Option<ProxySnapshot>, String
     };
     serde_json::from_str(&content)
         .map(Some)
-        .map_err(|e| format!("更新代理恢复文件损坏：{e}"))
+        .map_err(|e| crate::error::AppError::from(format!("更新代理恢复文件损坏：{e}")))
 }
 
-fn clear_update_snapshot(app: &AppHandle) -> Result<(), String> {
+fn clear_update_snapshot(app: &AppHandle) -> crate::error::AppResult<()> {
     let path = update_state_path(app)?;
-    crate::config::remove_file(&path, "删除更新代理恢复文件").map_err(String::from)
+    crate::config::remove_file(&path, "删除更新代理恢复文件")
 }
 
-fn clear_persisted_snapshot(app: &AppHandle) -> Result<(), String> {
+fn clear_persisted_snapshot(app: &AppHandle) -> crate::error::AppResult<()> {
     let path = state_path(app)?;
-    crate::config::remove_file(&path, "删除代理状态恢复文件").map_err(String::from)
+    crate::config::remove_file(&path, "删除代理状态恢复文件")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,7 +276,7 @@ fn is_mioproxy_proxy(snapshot: &ProxySnapshot, mixed_port: u16) -> bool {
         && !has_external_auto_config(snapshot)
 }
 
-fn listener_pids(mixed_port: u16) -> Result<Vec<Option<u32>>, String> {
+fn listener_pids(mixed_port: u16) -> crate::error::AppResult<Vec<Option<u32>>> {
     Ok(
         crate::config::windows_tcp_listener_diagnostics(mixed_port, None)?
             .into_iter()
@@ -476,7 +487,7 @@ fn restore_failed_enable_if_still_owned(
     written_from: &ProxySnapshot,
     mixed_port: u16,
     managed_listener_pid: u32,
-) -> Result<bool, String> {
+) -> crate::error::AppResult<bool> {
     let observed = read_snapshot()?;
     if windows_settings_equal(&observed, before_enable) {
         return Ok(true);
@@ -516,7 +527,7 @@ async fn managed_core_and_listener(
     app: &AppHandle,
     mixed_port: u16,
     listener_pids: &[Option<u32>],
-) -> Result<(bool, bool, Option<u32>), String> {
+) -> crate::error::AppResult<(bool, bool, Option<u32>)> {
     let gui_pid = if let Some(state) = app.try_state::<mihomo::CoreState>() {
         state
             .child
@@ -551,7 +562,7 @@ async fn restore_listener_pid(
     snapshot: &ProxySnapshot,
     mixed_port: u16,
     listener_pids: &[Option<u32>],
-) -> Result<Option<u32>, String> {
+) -> crate::error::AppResult<Option<u32>> {
     if listener_pids.is_empty()
         || snapshot.managed_listener_pid.is_some_and(|expected| {
             listener_pids
@@ -566,7 +577,7 @@ async fn restore_listener_pid(
         .2)
 }
 
-fn managed_snapshot(app: &AppHandle) -> Result<Option<ProxySnapshot>, String> {
+fn managed_snapshot(app: &AppHandle) -> crate::error::AppResult<Option<ProxySnapshot>> {
     let in_memory = if let Some(state) = app.try_state::<SystemProxyState>() {
         state
             .snapshot
@@ -583,11 +594,11 @@ fn managed_snapshot(app: &AppHandle) -> Result<Option<ProxySnapshot>, String> {
     }
 }
 
-fn managed_snapshot_present(app: &AppHandle) -> Result<bool, String> {
+fn managed_snapshot_present(app: &AppHandle) -> crate::error::AppResult<bool> {
     Ok(managed_snapshot(app)?.is_some())
 }
 
-fn store_managed_snapshot(app: &AppHandle, snapshot: ProxySnapshot) -> Result<(), String> {
+fn store_managed_snapshot(app: &AppHandle, snapshot: ProxySnapshot) -> crate::error::AppResult<()> {
     persist_snapshot(app, &snapshot)?;
     if let Some(state) = app.try_state::<SystemProxyState>() {
         *state
@@ -598,7 +609,7 @@ fn store_managed_snapshot(app: &AppHandle, snapshot: ProxySnapshot) -> Result<()
     Ok(())
 }
 
-fn forget_managed_snapshot(app: &AppHandle) -> Result<(), String> {
+fn forget_managed_snapshot(app: &AppHandle) -> crate::error::AppResult<()> {
     clear_persisted_snapshot(app)?;
     if let Some(state) = app.try_state::<SystemProxyState>() {
         *state
@@ -609,7 +620,7 @@ fn forget_managed_snapshot(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn recover_stale_state(app: &AppHandle) -> Result<(), String> {
+pub async fn recover_stale_state(app: &AppHandle) -> crate::error::AppResult<()> {
     let Some(mut snapshot) = read_persisted_snapshot(app)? else {
         return Ok(());
     };
@@ -651,7 +662,7 @@ pub async fn recover_stale_state(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn is_enabled_for_update(app: &AppHandle) -> Result<bool, String> {
+pub(crate) fn is_enabled_for_update(app: &AppHandle) -> crate::error::AppResult<bool> {
     let current = read_snapshot()?;
     let mixed_port = mihomo::mixed_port(app)?;
     let snapshot = managed_snapshot(app)?;
@@ -696,7 +707,7 @@ fn can_restore_after_update(
     )
 }
 
-pub(crate) fn is_managed_for_update(app: &AppHandle) -> Result<bool, String> {
+pub(crate) fn is_managed_for_update(app: &AppHandle) -> crate::error::AppResult<bool> {
     let state = app.state::<SystemProxyState>();
     Ok(state
         .snapshot
@@ -707,7 +718,7 @@ pub(crate) fn is_managed_for_update(app: &AppHandle) -> Result<bool, String> {
         || read_update_snapshot(app)?.is_some())
 }
 
-pub(crate) fn disable_for_update(app: &AppHandle) -> Result<bool, String> {
+pub(crate) fn disable_for_update(app: &AppHandle) -> crate::error::AppResult<bool> {
     let current = read_snapshot()?;
     let mixed_port = mihomo::mixed_port(app)?;
     let managed = managed_snapshot(app)?;
@@ -724,7 +735,7 @@ pub(crate) fn disable_for_update(app: &AppHandle) -> Result<bool, String> {
     let key = settings_key()?;
     let disabled = key
         .set_value("ProxyEnable", &0u32)
-        .map_err(|e| format!("关闭更新前系统代理失败：{e}"))
+        .map_err(|e| crate::error::AppError::from(format!("关闭更新前系统代理失败：{e}")))
         .and_then(|()| notify_settings_changed())
         .and_then(|()| {
             let verified = read_snapshot()?;
@@ -732,27 +743,28 @@ pub(crate) fn disable_for_update(app: &AppHandle) -> Result<bool, String> {
                 Ok(())
             } else {
                 Err(
-                    "关闭更新前系统代理失败：Windows read-back 与 MioProxy 所有权不一致"
-                        .to_string(),
+                    ("关闭更新前系统代理失败：Windows read-back 与 MioProxy 所有权不一致"
+                        .to_string())
+                    .into(),
                 )
             }
         });
     if let Err(error) = disabled {
         let restore_error = write_snapshot(&current).err();
         let clear_error = clear_update_snapshot(app).err();
-        let mut details = error;
+        let mut details = error.message().to_string();
         if let Some(restore_error) = restore_error {
             details.push_str(&format!("；恢复更新前代理失败：{restore_error}"));
         }
         if let Some(clear_error) = clear_error {
             details.push_str(&format!("；清理更新代理快照失败：{clear_error}"));
         }
-        return Err(details);
+        return Err((details).into());
     }
     Ok(true)
 }
 
-pub(crate) fn restore_after_update_failure(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn restore_after_update_failure(app: &AppHandle) -> crate::error::AppResult<()> {
     if let Some(snapshot) = read_update_snapshot(app)? {
         let current = read_snapshot()?;
         let mixed_port = mihomo::mixed_port(app)?;
@@ -785,7 +797,8 @@ pub(crate) fn restore_after_update_failure(app: &AppHandle) -> Result<(), String
             clear_update_snapshot(app)?;
             forget_managed_snapshot(app)?;
             return Err(
-                "检测到外部 System Proxy 接管，已跳过更新后的 MioProxy 代理恢复".to_string(),
+                ("检测到外部 System Proxy 接管，已跳过更新后的 MioProxy 代理恢复".to_string())
+                    .into(),
             );
         }
     }
@@ -820,17 +833,19 @@ pub(crate) fn restore_after_update_failure(app: &AppHandle) -> Result<(), String
                 "Skipped legacy update System Proxy restore because another client owns the current endpoint",
             );
             forget_managed_snapshot(app)?;
-            return Err("检测到外部 System Proxy 接管，已跳过更新后的旧版代理恢复".to_string());
+            return Err(
+                ("检测到外部 System Proxy 接管，已跳过更新后的旧版代理恢复".to_string()).into(),
+            );
         }
     }
     Ok(())
 }
 
-pub(crate) fn restore_after_update_success(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn restore_after_update_success(app: &AppHandle) -> crate::error::AppResult<()> {
     restore_after_update_failure(app)
 }
 
-async fn restore_for_lifecycle_inner(app: &AppHandle) -> Result<(), String> {
+async fn restore_for_lifecycle_inner(app: &AppHandle) -> crate::error::AppResult<()> {
     let snapshot = managed_snapshot(app)?;
     if let Some(snapshot) = snapshot {
         let current = read_snapshot()?;
@@ -861,7 +876,7 @@ async fn restore_for_lifecycle_inner(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn restore_for_lifecycle(app: &AppHandle) -> Result<(), String> {
+pub async fn restore_for_lifecycle(app: &AppHandle) -> crate::error::AppResult<()> {
     let _transition = crate::tun::lock_transitions().await;
     restore_for_lifecycle_inner(app).await
 }
@@ -870,7 +885,10 @@ pub async fn restore_after_core_exit(app: &AppHandle) {
     let _ = restore_for_lifecycle(app).await;
 }
 
-pub async fn set_enabled(app: AppHandle, enabled: bool) -> Result<SystemProxyStatus, String> {
+pub async fn set_enabled(
+    app: AppHandle,
+    enabled: bool,
+) -> crate::error::AppResult<SystemProxyStatus> {
     crate::ensure_mutations_allowed(&app)?;
     let _transition = crate::tun::lock_transitions().await;
     if enabled {
@@ -880,11 +898,15 @@ pub async fn set_enabled(app: AppHandle, enabled: bool) -> Result<SystemProxySta
             managed_core_and_listener(&app, mixed_port, &listeners).await?;
         if !managed_core_ready(managed, core_running) {
             return Err(
-                "当前 Mihomo 未达到 MioProxy managed Core Ready，拒绝开启系统代理".to_string(),
+                ("当前 Mihomo 未达到 MioProxy managed Core Ready，拒绝开启系统代理".to_string())
+                    .into(),
             );
         }
-        let managed_listener_pid = managed_listener_pid
-            .ok_or_else(|| "无法确认 MioProxy mixed-port 监听 PID，拒绝开启系统代理".to_string())?;
+        let managed_listener_pid = managed_listener_pid.ok_or_else(|| {
+            crate::error::AppError::from(
+                "无法确认 MioProxy mixed-port 监听 PID，拒绝开启系统代理".to_string(),
+            )
+        })?;
         // Read and validate Windows ownership only after the final await so an external
         // client cannot take over during Core verification and then be overwritten.
         let current = read_snapshot()?;
@@ -903,8 +925,9 @@ pub async fn set_enabled(app: AppHandle, enabled: bool) -> Result<SystemProxySta
             current_still_owned,
         ) {
             return Err(
-                "检测到外部 System Proxy 所有权，拒绝覆盖；请先在拥有该代理的应用中关闭它"
-                    .to_string(),
+                ("检测到外部 System Proxy 所有权，拒绝覆盖；请先在拥有该代理的应用中关闭它"
+                    .to_string())
+                .into(),
             );
         }
         if let Some(mut snapshot) = existing.clone() {
@@ -927,7 +950,9 @@ pub async fn set_enabled(app: AppHandle, enabled: bool) -> Result<SystemProxySta
                 ProxyExpectation::UpdateDisabled,
             );
         let mut snapshot = if recovering_disabled {
-            existing.ok_or_else(|| "System Proxy 恢复快照意外缺失".to_string())?
+            existing.ok_or_else(|| {
+                crate::error::AppError::from("System Proxy 恢复快照意外缺失".to_string())
+            })?
         } else {
             current.clone()
         };
@@ -946,7 +971,7 @@ pub async fn set_enabled(app: AppHandle, enabled: bool) -> Result<SystemProxySta
                 if let Some(clear_error) = clear_error {
                     details.push_str(&format!("；清理代理恢复快照失败：{clear_error}"));
                 }
-                return Err(details);
+                return Err((details).into());
             }
         };
         if !windows_settings_equal(&before_write, &current) {
@@ -959,7 +984,7 @@ pub async fn set_enabled(app: AppHandle, enabled: bool) -> Result<SystemProxySta
             if let Some(clear_error) = clear_error {
                 details.push_str(&format!("；清理代理恢复快照失败：{clear_error}"));
             }
-            return Err(details);
+            return Err((details).into());
         }
         if let Err(error) = write_mioproxy_settings(mixed_port, &snapshot) {
             let restore_result = restore_failed_enable_if_still_owned(
@@ -986,7 +1011,7 @@ pub async fn set_enabled(app: AppHandle, enabled: bool) -> Result<SystemProxySta
             if let Some(clear_error) = clear_error {
                 details.push_str(&format!("；清理代理恢复快照失败：{clear_error}"));
             }
-            return Err(details);
+            return Err((details).into());
         }
         let verification = (|| {
             let verified = read_snapshot()?;
@@ -1030,7 +1055,7 @@ pub async fn set_enabled(app: AppHandle, enabled: bool) -> Result<SystemProxySta
             if let Some(error) = clear_error {
                 details.push_str(&format!("；清理代理恢复快照失败：{error}"));
             }
-            return Err(details);
+            return Err((details).into());
         }
         store_managed_snapshot(&app, snapshot)?;
         clear_update_snapshot(&app)?;
@@ -1046,7 +1071,7 @@ pub async fn set_enabled(app: AppHandle, enabled: bool) -> Result<SystemProxySta
     result
 }
 
-pub async fn status(app: &AppHandle) -> Result<SystemProxyStatus, String> {
+pub async fn status(app: &AppHandle) -> crate::error::AppResult<SystemProxyStatus> {
     let snapshot = read_snapshot()?;
     let mixed_port = mihomo::mixed_port(app)?;
     let listeners = listener_pids(mixed_port)?;

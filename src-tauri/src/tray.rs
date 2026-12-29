@@ -134,7 +134,7 @@ impl Default for TrayState {
     }
 }
 
-pub fn setup(app: &AppHandle) -> Result<(), String> {
+pub fn setup(app: &AppHandle) -> crate::error::AppResult<()> {
     let locale = *app
         .state::<TrayState>()
         .locale
@@ -330,12 +330,13 @@ pub(crate) fn tray_set_locale(
         .clone()
         .unwrap_or_else(|| labels.not_running.to_string());
 
-    let update = |item: &Mutex<Option<MenuItem<Wry>>>, text: String| -> Result<(), String> {
-        if let Some(item) = item.lock().map_err(|_| "托盘状态锁异常")?.clone() {
-            item.set_text(text).map_err(|error| error.to_string())?;
-        }
-        Ok(())
-    };
+    let update =
+        |item: &Mutex<Option<MenuItem<Wry>>>, text: String| -> crate::error::AppResult<()> {
+            if let Some(item) = item.lock().map_err(|_| "托盘状态锁异常")?.clone() {
+                item.set_text(text).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        };
     update(&state.show_window_item, labels.show_window.to_string())?;
     update(
         &state.system_proxy_enable_item,

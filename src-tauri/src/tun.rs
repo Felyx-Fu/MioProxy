@@ -126,7 +126,7 @@ fn timestamp() -> u64 {
         .as_secs()
 }
 
-fn state_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn state_path(app: &AppHandle) -> crate::error::AppResult<PathBuf> {
     Ok(app
         .path()
         .app_data_dir()
@@ -134,25 +134,25 @@ fn state_path(app: &AppHandle) -> Result<PathBuf, String> {
         .join(STATE_FILE))
 }
 
-fn write_persisted(app: &AppHandle, state: &PersistedTunState) -> Result<(), String> {
+fn write_persisted(app: &AppHandle, state: &PersistedTunState) -> crate::error::AppResult<()> {
     let path = state_path(app)?;
     let bytes = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
-    config::write_atomic(&path, &bytes).map_err(String::from)
+    config::write_atomic(&path, &bytes)
 }
 
-fn read_persisted(app: &AppHandle) -> Result<Option<PersistedTunState>, String> {
+fn read_persisted(app: &AppHandle) -> crate::error::AppResult<Option<PersistedTunState>> {
     let path = state_path(app)?;
     let Some(content) = config::read_text_file_at(&path, "读取 TUN 恢复状态")? else {
         return Ok(None);
     };
     serde_json::from_str(&content)
         .map(Some)
-        .map_err(|e| format!("TUN 恢复状态损坏：{e}"))
+        .map_err(|e| crate::error::AppError::from(format!("TUN 恢复状态损坏：{e}")))
 }
 
-fn clear_persisted(app: &AppHandle) -> Result<(), String> {
+fn clear_persisted(app: &AppHandle) -> crate::error::AppResult<()> {
     let path = state_path(app)?;
-    config::remove_file(&path, "删除 TUN 恢复状态").map_err(String::from)
+    config::remove_file(&path, "删除 TUN 恢复状态")
 }
 
 #[cfg(windows)]
@@ -165,7 +165,7 @@ fn is_admin() -> bool {
     false
 }
 
-fn powershell_json(script: &str) -> Result<Value, String> {
+fn powershell_json(script: &str) -> crate::error::AppResult<Value> {
     let mut command = Command::new("powershell.exe");
     command.args([
         "-NoProfile",
@@ -181,14 +181,15 @@ fn powershell_json(script: &str) -> Result<Value, String> {
         .output()
         .map_err(|e| format!("读取 Windows 网络状态失败：{e}"))?;
     if !output.status.success() {
-        return Err(format!(
+        return Err((format!(
             "读取 Windows 网络状态失败：{}",
             String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        ))
+        .into());
     }
     let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
     serde_json::from_str(if value.is_empty() { "[]" } else { &value })
-        .map_err(|e| format!("解析 Windows 网络状态失败：{e}"))
+        .map_err(|e| crate::error::AppError::from(format!("解析 Windows 网络状态失败：{e}")))
 }
 
 const TUN_INTERFACE_READY_SCRIPT: &str = r#"
@@ -196,7 +197,7 @@ $adapter = Get-NetAdapter -Name 'MioProxy' -ErrorAction SilentlyContinue
 [bool]($adapter -and $adapter.Status -eq 'Up') | ConvertTo-Json -Compress
 "#;
 
-pub(crate) async fn wait_for_tun_ready() -> Result<(), String> {
+pub(crate) async fn wait_for_tun_ready() -> crate::error::AppResult<()> {
     for _ in 0..30 {
         if powershell_json(TUN_INTERFACE_READY_SCRIPT)?
             .as_bool()
@@ -206,7 +207,7 @@ pub(crate) async fn wait_for_tun_ready() -> Result<(), String> {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    Err("Mihomo 未创建状态为 Up 的 MioProxy TUN 网卡".to_string())
+    Err(("Mihomo 未创建状态为 Up 的 MioProxy TUN 网卡".to_string()).into())
 }
 
 const FOREIGN_TUN_CONFLICT_SCRIPT: &str = r#"
@@ -225,7 +226,7 @@ $conflicts = @($candidates | Where-Object {
 $conflicts | ConvertTo-Json -Compress
 "#;
 
-pub(crate) fn foreign_tun_conflict() -> Result<Option<String>, String> {
+pub(crate) fn foreign_tun_conflict() -> crate::error::AppResult<Option<String>> {
     let names = powershell_json(FOREIGN_TUN_CONFLICT_SCRIPT)?;
     let names = match names {
         Value::String(name) => vec![name],
@@ -234,7 +235,7 @@ pub(crate) fn foreign_tun_conflict() -> Result<Option<String>, String> {
             .filter_map(|item| item.as_str().map(str::to_string))
             .collect(),
         Value::Null => Vec::new(),
-        _ => return Err("解析外部 TUN 检测结果失败".to_string()),
+        _ => return Err(("解析外部 TUN 检测结果失败".to_string()).into()),
     };
     Ok((!names.is_empty()).then(|| {
         format!(
@@ -244,7 +245,9 @@ pub(crate) fn foreign_tun_conflict() -> Result<Option<String>, String> {
     }))
 }
 
-async fn capture_network_snapshot(mihomo_running: bool) -> Result<NetworkSnapshot, String> {
+async fn capture_network_snapshot(
+    mihomo_running: bool,
+) -> crate::error::AppResult<NetworkSnapshot> {
     let default_route = powershell_json(
         "$routes = @(Get-NetRoute -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -in @('0.0.0.0/0', '::/0') } | ForEach-Object { $route = $_; $interface = Get-NetIPInterface -InterfaceIndex $route.InterfaceIndex -AddressFamily $route.AddressFamily -ErrorAction SilentlyContinue | Select-Object -First 1; $interfaceMetric = if ($null -eq $interface) { 0 } else { [int]$interface.InterfaceMetric }; [pscustomobject]@{ DestinationPrefix = $route.DestinationPrefix; InterfaceAlias = $route.InterfaceAlias; InterfaceIndex = $route.InterfaceIndex; NextHop = $route.NextHop; RouteMetric = [int]$route.RouteMetric; InterfaceMetric = $interfaceMetric; EffectiveMetric = [int]$route.RouteMetric + $interfaceMetric; AddressFamily = $route.AddressFamily } } | Group-Object DestinationPrefix | ForEach-Object { $_.Group | Sort-Object EffectiveMetric,RouteMetric,InterfaceIndex | Select-Object -First 1 }); $routes | ConvertTo-Json -Compress",
     )?;
@@ -263,39 +266,39 @@ async fn capture_network_snapshot(mihomo_running: bool) -> Result<NetworkSnapsho
     })
 }
 
-pub(crate) async fn capture_snapshot() -> Result<NetworkSnapshot, String> {
+pub(crate) async fn capture_snapshot() -> crate::error::AppResult<NetworkSnapshot> {
     let mihomo_running = mihomo::is_running().await;
     if !mihomo_running {
-        return Err("Mihomo 未运行，无法创建 TUN 运行前快照".to_string());
+        return Err(("Mihomo 未运行，无法创建 TUN 运行前快照".to_string()).into());
     }
     capture_network_snapshot(mihomo_running).await
 }
 
-pub(crate) async fn diagnostic_network_snapshot() -> Result<NetworkSnapshot, String> {
+pub(crate) async fn diagnostic_network_snapshot() -> crate::error::AppResult<NetworkSnapshot> {
     capture_network_snapshot(mihomo::is_running().await).await
 }
 
-fn runtime_snapshot(state: &TunState) -> Result<TunRuntime, String> {
+fn runtime_snapshot(state: &TunState) -> crate::error::AppResult<TunRuntime> {
     state
         .runtime
         .lock()
         .map(|runtime| runtime.clone())
-        .map_err(|_| "TUN 状态锁异常".to_string())
+        .map_err(|_| crate::error::AppError::from("TUN 状态锁异常".to_string()))
 }
 
-fn intent_snapshot(state: &TunState) -> Result<Option<TunIntent>, String> {
+fn intent_snapshot(state: &TunState) -> crate::error::AppResult<Option<TunIntent>> {
     state
         .intent
         .lock()
         .map(|intent| intent.clone())
-        .map_err(|_| "TUN 意图状态锁异常".to_string())
+        .map_err(|_| crate::error::AppError::from("TUN 意图状态锁异常".to_string()))
 }
 
 fn set_intent(
     state: &TunState,
     desired_enabled: bool,
     profile_id: Option<String>,
-) -> Result<u64, String> {
+) -> crate::error::AppResult<u64> {
     let generation = NEXT_TUN_GENERATION.fetch_add(1, Ordering::Relaxed);
     let mut intent = state
         .intent
@@ -309,7 +312,7 @@ fn set_intent(
     Ok(generation)
 }
 
-fn clear_intent_if_generation(state: &TunState, generation: u64) -> Result<(), String> {
+fn clear_intent_if_generation(state: &TunState, generation: u64) -> crate::error::AppResult<()> {
     let mut intent = state
         .intent
         .lock()
@@ -326,7 +329,7 @@ fn clear_intent_if_generation(state: &TunState, generation: u64) -> Result<(), S
 fn apply_intent_to_snapshot(
     state: &TunState,
     mut snapshot: TunStatusSnapshot,
-) -> Result<TunStatusSnapshot, String> {
+) -> crate::error::AppResult<TunStatusSnapshot> {
     let Some(intent) = intent_snapshot(state)? else {
         return Ok(snapshot);
     };
@@ -387,7 +390,7 @@ fn schedule_intent_reconciliation(app: &AppHandle, state: &TunState) {
     }
 }
 
-fn response(state: &TunState) -> Result<TunStatusSnapshot, String> {
+fn response(state: &TunState) -> crate::error::AppResult<TunStatusSnapshot> {
     let runtime = runtime_snapshot(state)?;
     let intent = intent_snapshot(state)?;
     let (actual_state, owner) = tun_state_for_status(runtime.status);
@@ -437,7 +440,9 @@ pub(crate) fn tun_state_for_status(status: TunStatus) -> (TunActualState, TunOwn
     }
 }
 
-async fn with_external_tun_state(snapshot: TunStatusSnapshot) -> Result<TunStatusSnapshot, String> {
+async fn with_external_tun_state(
+    snapshot: TunStatusSnapshot,
+) -> crate::error::AppResult<TunStatusSnapshot> {
     let foreign_tun_detected = foreign_tun_conflict()?.is_some();
     Ok(with_foreign_tun_detection(snapshot, foreign_tun_detected))
 }
@@ -455,7 +460,10 @@ fn with_foreign_tun_detection(
     snapshot
 }
 
-fn set_runtime(state: &TunState, update: impl FnOnce(&mut TunRuntime)) -> Result<(), String> {
+fn set_runtime(
+    state: &TunState,
+    update: impl FnOnce(&mut TunRuntime),
+) -> crate::error::AppResult<()> {
     let mut runtime = state
         .runtime
         .lock()
@@ -473,7 +481,7 @@ fn requires_recovery(runtime: &TunRuntime) -> bool {
         || (runtime.status == TunStatus::Error && runtime.profile_id.is_some())
 }
 
-fn active_runtime(state: &TunState) -> Result<Option<TunRuntime>, String> {
+fn active_runtime(state: &TunState) -> crate::error::AppResult<Option<TunRuntime>> {
     let runtime = runtime_snapshot(state)?;
     Ok(requires_recovery(&runtime).then_some(runtime))
 }
@@ -491,7 +499,7 @@ pub(crate) fn active_profile_id<R: Runtime>(app: &AppHandle<R>) -> Option<String
         .and_then(|runtime| runtime.profile_id)
 }
 
-pub(crate) fn ensure_profile_apply_allowed(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn ensure_profile_apply_allowed(app: &AppHandle) -> crate::error::AppResult<()> {
     let Some(state) = app.try_state::<TunState>() else {
         return Ok(());
     };
@@ -499,12 +507,15 @@ pub(crate) fn ensure_profile_apply_allowed(app: &AppHandle) -> Result<(), String
     if matches!(runtime.status, TunStatus::Starting | TunStatus::Stopping)
         || (runtime.status == TunStatus::Error && requires_recovery(&runtime))
     {
-        return Err("MioProxy TUN 正在切换或等待恢复，暂时不能应用 Profile".to_string());
+        return Err(("MioProxy TUN 正在切换或等待恢复，暂时不能应用 Profile".to_string()).into());
     }
     Ok(())
 }
 
-pub(crate) fn rebind_active_profile(app: &AppHandle, profile_id: &str) -> Result<(), String> {
+pub(crate) fn rebind_active_profile(
+    app: &AppHandle,
+    profile_id: &str,
+) -> crate::error::AppResult<()> {
     let Some(state) = app.try_state::<TunState>() else {
         return Ok(());
     };
@@ -513,7 +524,7 @@ pub(crate) fn rebind_active_profile(app: &AppHandle, profile_id: &str) -> Result
         return Ok(());
     }
     if runtime.status != TunStatus::Running {
-        return Err("MioProxy TUN 正在切换或等待恢复，暂时不能应用 Profile".to_string());
+        return Err(("MioProxy TUN 正在切换或等待恢复，暂时不能应用 Profile".to_string()).into());
     }
     runtime.profile_id = Some(profile_id.to_string());
     set_runtime(&state, |current| *current = runtime.clone())?;
@@ -530,29 +541,31 @@ pub(crate) fn rebind_active_profile(app: &AppHandle, profile_id: &str) -> Result
     Ok(())
 }
 
-fn persisted_for(runtime: &TunRuntime) -> Result<PersistedTunState, String> {
+fn persisted_for(runtime: &TunRuntime) -> crate::error::AppResult<PersistedTunState> {
     Ok(PersistedTunState {
         previous_override: runtime.previous_override.clone(),
         profile_id: runtime
             .profile_id
             .clone()
-            .ok_or_else(|| "TUN 缺少恢复用 Profile".to_string())?,
+            .ok_or_else(|| crate::error::AppError::from("TUN 缺少恢复用 Profile".to_string()))?,
         snapshot: runtime.snapshot.clone(),
     })
 }
 
-fn set_error(state: &TunState, message: String) -> Result<(), String> {
+fn set_error(state: &TunState, message: String) -> crate::error::AppResult<()> {
     set_runtime(state, |runtime| {
         runtime.status = TunStatus::Error;
         runtime.message = Some(message);
     })
 }
 
-fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path().app_data_dir().map_err(|error| error.to_string())
+fn app_data_dir(app: &AppHandle) -> crate::error::AppResult<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .map_err(|error| crate::error::AppError::from(error.to_string()))
 }
 
-fn restore_legacy_override(app: &AppHandle, content: Option<&str>) -> Result<(), String> {
+fn restore_legacy_override(app: &AppHandle, content: Option<&str>) -> crate::error::AppResult<()> {
     if let Some(content) = content {
         config::restore_override_content(app, content)?;
     }
@@ -562,20 +575,20 @@ fn restore_legacy_override(app: &AppHandle, content: Option<&str>) -> Result<(),
 fn rebuild_runtime_on_disk(
     app: &AppHandle,
     legacy_override: Option<&str>,
-) -> Result<PathBuf, String> {
+) -> crate::error::AppResult<PathBuf> {
     restore_legacy_override(app, legacy_override)?;
     config::set_tun_enabled(app, false)?;
     let data_dir = app_data_dir(app)?;
     if !config::restore_active_runtime_config_at(&data_dir)? {
-        return Err("没有已应用的 Runtime 配置可用于恢复 TUN".to_string());
+        return Err(("没有已应用的 Runtime 配置可用于恢复 TUN".to_string()).into());
     }
     Ok(config::config_path_at(&data_dir))
 }
 
-async fn load_tun_runtime(app: &AppHandle) -> Result<(), String> {
+async fn load_tun_runtime(app: &AppHandle) -> crate::error::AppResult<()> {
     let data_dir = app_data_dir(app)?;
     if !config::restore_active_runtime_config_at(&data_dir)? {
-        return Err("没有已应用的 Runtime 配置可用于切换 TUN".to_string());
+        return Err(("没有已应用的 Runtime 配置可用于切换 TUN".to_string()).into());
     }
     let path = config::config_path_at(&data_dir);
     mihomo::api_put(
@@ -585,13 +598,13 @@ async fn load_tun_runtime(app: &AppHandle) -> Result<(), String> {
     .await
     .map_err(|error| format!("Mihomo 加载 TUN Runtime 失败：{error}"))?;
     config::verify_controller_runtime(Some(true)).await?;
-    mihomo::ensure_managed_core(app).await.map_err(String::from)
+    mihomo::ensure_managed_core(app).await
 }
 
 async fn restore_non_tun_runtime(
     app: &AppHandle,
     legacy_override: Option<&str>,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     let path = rebuild_runtime_on_disk(app, legacy_override)?;
     if mihomo::owns_core(app) {
         mihomo::api_put(
@@ -610,18 +623,18 @@ async fn rollback_enable(
     app: &AppHandle,
     state: &TunState,
     reason: String,
-) -> Result<TunStatusSnapshot, String> {
+) -> crate::error::AppResult<TunStatusSnapshot> {
     match restore_non_tun_runtime(app, None).await {
         Err(error) => {
             let message = format!("{reason}；TUN 回滚也失败：{error}");
             set_error(state, message.clone())?;
-            Err(message)
+            Err((message).into())
         }
         Ok(()) => {
             if let Err(error) = clear_persisted(app) {
                 let message = format!("{reason}；TUN 已禁用，但清理恢复状态失败：{error}");
                 set_error(state, message.clone())?;
-                return Err(message);
+                return Err((message).into());
             }
             let message = format!("{reason}；已恢复非 TUN Runtime");
             set_runtime(state, |current| {
@@ -631,7 +644,7 @@ async fn rollback_enable(
                     ..TunRuntime::default()
                 };
             })?;
-            Err(message)
+            Err((message).into())
         }
     }
 }
@@ -640,7 +653,7 @@ async fn enable_tun(
     app: &AppHandle,
     state: &TunState,
     profile_id: String,
-) -> Result<TunStatusSnapshot, String> {
+) -> crate::error::AppResult<TunStatusSnapshot> {
     let current = runtime_snapshot(state)?;
     if matches!(current.status, TunStatus::Running) {
         if mihomo::owns_core(app) && mihomo::ensure_managed_core(app).await.is_ok() {
@@ -649,36 +662,36 @@ async fn enable_tun(
         return disable_tun(app, state).await;
     }
     if matches!(current.status, TunStatus::Starting | TunStatus::Stopping) {
-        return Err("TUN 正在切换，请稍候".to_string());
+        return Err(("TUN 正在切换，请稍候".to_string()).into());
     }
     if current.status == TunStatus::Error && active_runtime(state)?.is_some() {
-        return Err("TUN 仍有待恢复状态，请先执行停止/恢复".to_string());
+        return Err(("TUN 仍有待恢复状态，请先执行停止/恢复".to_string()).into());
     }
     if profile_id.trim().is_empty() {
-        return Err("请先选择已下载的 Profile".to_string());
+        return Err(("请先选择已下载的 Profile".to_string()).into());
     }
     if !is_admin() {
         set_error(state, "需要管理员权限才能启用 Windows TUN".to_string())?;
-        return Err("需要管理员权限才能启用 Windows TUN".to_string());
+        return Err(("需要管理员权限才能启用 Windows TUN".to_string()).into());
     }
     if let Some(message) = foreign_tun_conflict()? {
         set_error(state, message.clone())?;
-        return Err(message);
+        return Err((message).into());
     }
     if !mihomo::owns_core(app) {
         let message = "当前 Core 不由 GUI 管理，不能通过 GUI 特权路径启用 TUN".to_string();
         set_error(state, message.clone())?;
-        return Err(message);
+        return Err((message).into());
     }
     if let Err(error) = mihomo::ensure_managed_core(app).await {
         let message = format!("Core 尚未 Ready，无法启用 TUN：{error}");
         set_error(state, message.clone())?;
-        return Err(message);
+        return Err((message).into());
     }
     if let Err(error) = config::verify_controller_runtime(Some(false)).await {
         let message = format!("Core 的 TUN 基线不一致，请先恢复：{error}");
         set_error(state, message.clone())?;
-        return Err(message);
+        return Err((message).into());
     }
 
     let snapshot = capture_snapshot().await.ok();
@@ -693,7 +706,7 @@ async fn enable_tun(
     set_runtime(state, |current| *current = runtime.clone())?;
     if let Err(error) = write_persisted(app, &persisted_for(&runtime)?) {
         let _ = set_runtime(state, |current| *current = TunRuntime::default());
-        return Err(format!("保存 TUN 恢复状态失败：{error}"));
+        return Err((format!("保存 TUN 恢复状态失败：{error}")).into());
     }
 
     if let Err(error) = config::set_tun_enabled(app, true) {
@@ -731,7 +744,10 @@ async fn enable_tun(
     response(state)
 }
 
-async fn disable_tun(app: &AppHandle, state: &TunState) -> Result<TunStatusSnapshot, String> {
+async fn disable_tun(
+    app: &AppHandle,
+    state: &TunState,
+) -> crate::error::AppResult<TunStatusSnapshot> {
     let Some(active) = active_runtime(state)? else {
         set_runtime(state, |runtime| {
             runtime.status = TunStatus::Disabled;
@@ -740,15 +756,16 @@ async fn disable_tun(app: &AppHandle, state: &TunState) -> Result<TunStatusSnaps
         return response(state);
     };
     if active.recovery_blocked {
-        return Err(active.message.unwrap_or_else(|| {
+        return Err((active.message.unwrap_or_else(|| {
             "TUN 恢复状态无法读取；请修复或移除 tun-state.json 后重启应用".to_string()
-        }));
+        }))
+        .into());
     }
     if mihomo::owns_core(app) {
         if let Err(error) = mihomo::ensure_managed_core(app).await {
             let message = format!("Core 未保持 Ready，无法确认 TUN 停止事务：{error}");
             set_error(state, message.clone())?;
-            return Err(message);
+            return Err((message).into());
         }
     }
     set_runtime(state, |runtime| {
@@ -758,7 +775,7 @@ async fn disable_tun(app: &AppHandle, state: &TunState) -> Result<TunStatusSnaps
     if let Err(error) = restore_non_tun_runtime(app, active.previous_override.as_deref()).await {
         let message = format!("停止 TUN 失败，已保留恢复状态：{error}");
         set_error(state, message.clone())?;
-        return Err(message);
+        return Err((message).into());
     }
     if let Err(error) = clear_persisted(app) {
         set_error(state, format!("清理 TUN 恢复状态失败：{error}"))?;
@@ -808,7 +825,9 @@ pub async fn tun_status(
         .map_err(crate::error::AppError::service)
 }
 
-pub(crate) async fn diagnostic_status(app: &AppHandle) -> Result<TunStatusSnapshot, String> {
+pub(crate) async fn diagnostic_status(
+    app: &AppHandle,
+) -> crate::error::AppResult<TunStatusSnapshot> {
     let state = app.state::<TunState>();
     if active_runtime(&state)?.is_some() {
         return with_external_tun_state(response(&state)?).await;
@@ -887,7 +906,7 @@ pub async fn tun_set_enabled(
 pub(crate) async fn set_enabled_for_lifecycle(
     app: &AppHandle,
     profile_id: String,
-) -> Result<TunStatusSnapshot, String> {
+) -> crate::error::AppResult<TunStatusSnapshot> {
     let state = app.state::<TunState>();
     let _transition = lock_transitions().await;
     if active_runtime(&state)?.is_some() {
@@ -896,7 +915,10 @@ pub(crate) async fn set_enabled_for_lifecycle(
     enable_tun(app, &state, profile_id).await
 }
 
-pub async fn restore_for_lifecycle(app: &AppHandle, state: &TunState) -> Result<(), String> {
+pub async fn restore_for_lifecycle(
+    app: &AppHandle,
+    state: &TunState,
+) -> crate::error::AppResult<()> {
     let _transition = lock_transitions().await;
     let runtime = runtime_snapshot(state)?;
     let persisted = read_persisted(app)?.or_else(|| persisted_for(&runtime).ok());

@@ -15,10 +15,10 @@ pub struct StartupSettings {
     pub start_minimized: bool,
 }
 
-fn run_key() -> Result<RegKey, String> {
+fn run_key() -> crate::error::AppResult<RegKey> {
     RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags(RUN_PATH, winreg::enums::KEY_READ | winreg::enums::KEY_WRITE)
-        .map_err(|e| format!("读取 Windows 启动项失败：{e}"))
+        .map_err(|e| crate::error::AppError::from(format!("读取 Windows 启动项失败：{e}")))
 }
 
 fn format_command_line(executable: &Path, start_minimized: bool) -> String {
@@ -26,7 +26,7 @@ fn format_command_line(executable: &Path, start_minimized: bool) -> String {
     format!("\"{}\"{suffix}", executable.display())
 }
 
-fn command_line(start_minimized: bool) -> Result<String, String> {
+fn command_line(start_minimized: bool) -> crate::error::AppResult<String> {
     let executable = std::env::current_exe().map_err(|e| format!("读取 MioProxy 路径失败：{e}"))?;
     Ok(format_command_line(&executable, start_minimized))
 }
@@ -66,13 +66,16 @@ fn parse_status(command: Option<&str>) -> StartupSettings {
     }
 }
 
-pub fn status() -> Result<StartupSettings, String> {
+pub fn status() -> crate::error::AppResult<StartupSettings> {
     let key = run_key()?;
     let command: Option<String> = key.get_value(RUN_VALUE).ok();
     Ok(parse_status(command.as_deref()))
 }
 
-pub fn set_enabled(enabled: bool, start_minimized: bool) -> Result<StartupSettings, String> {
+pub fn set_enabled(
+    enabled: bool,
+    start_minimized: bool,
+) -> crate::error::AppResult<StartupSettings> {
     let key = run_key()?;
     if enabled {
         key.set_value(RUN_VALUE, &command_line(start_minimized)?)
@@ -81,7 +84,7 @@ pub fn set_enabled(enabled: bool, start_minimized: bool) -> Result<StartupSettin
         // A missing value already means "disabled"; anything else is a real
         // failure the caller should see instead of a stale enabled status.
         if error.kind() != std::io::ErrorKind::NotFound {
-            return Err(format!("删除 Windows 启动项失败：{error}"));
+            return Err((format!("删除 Windows 启动项失败：{error}")).into());
         }
     }
     status()

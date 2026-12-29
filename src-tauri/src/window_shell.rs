@@ -13,23 +13,29 @@ pub struct LogicalRect {
 }
 
 impl LogicalRect {
-    fn validate(self, viewport_width: f64, viewport_height: f64) -> Result<Self, String> {
+    fn validate(self, viewport_width: f64, viewport_height: f64) -> crate::error::AppResult<Self> {
         let values = [self.x, self.y, self.width, self.height];
         if values.iter().any(|value| !value.is_finite()) {
-            return Err("titlebar rectangle must contain finite values".to_string());
+            return Err(("titlebar rectangle must contain finite values".to_string()).into());
         }
         if self.x < 0.0 || self.y < 0.0 || self.width <= 0.0 || self.height <= 0.0 {
             return Err(
-                "titlebar rectangle must have a non-negative origin and positive size".to_string(),
+                ("titlebar rectangle must have a non-negative origin and positive size"
+                    .to_string())
+                .into(),
             );
         }
         if self.width > 256.0 || self.height > 128.0 {
-            return Err("titlebar rectangle exceeds the supported caption-button size".to_string());
+            return Err(
+                ("titlebar rectangle exceeds the supported caption-button size".to_string()).into(),
+            );
         }
         if self.x + self.width > viewport_width + 1.0
             || self.y + self.height > viewport_height + 1.0
         {
-            return Err("titlebar rectangle must stay inside the window client area".to_string());
+            return Err(
+                ("titlebar rectangle must stay inside the window client area".to_string()).into(),
+            );
         }
         Ok(self)
     }
@@ -67,15 +73,15 @@ pub struct WindowMaterialStatus {
     fallback_reason: Option<String>,
 }
 
-fn ensure_main_window(window: &WebviewWindow) -> Result<(), String> {
+fn ensure_main_window(window: &WebviewWindow) -> crate::error::AppResult<()> {
     if window.label() == MAIN_WINDOW_LABEL {
         Ok(())
     } else {
-        Err("window shell commands are limited to the main window".to_string())
+        Err(("window shell commands are limited to the main window".to_string()).into())
     }
 }
 
-pub fn setup(app: &AppHandle) -> Result<(), String> {
+pub fn setup(app: &AppHandle) -> crate::error::AppResult<()> {
     platform::setup(app)
 }
 
@@ -163,10 +169,10 @@ mod platform {
         MAXIMIZE_BUTTON_RECT.get_or_init(|| RwLock::new(None))
     }
 
-    pub fn setup(app: &AppHandle) -> Result<(), String> {
-        let window = app
-            .get_webview_window(MAIN_WINDOW_LABEL)
-            .ok_or_else(|| "main window is unavailable".to_string())?;
+    pub fn setup(app: &AppHandle) -> crate::error::AppResult<()> {
+        let window = app.get_webview_window(MAIN_WINDOW_LABEL).ok_or_else(|| {
+            crate::error::AppError::from("main window is unavailable".to_string())
+        })?;
         let hwnd = window.hwnd().map_err(|error| error.to_string())?.0;
         let installed = unsafe {
             // SAFETY: `hwnd` belongs to the main UI thread while `setup` is running. The callback
@@ -175,34 +181,36 @@ mod platform {
             SetWindowSubclass(hwnd, Some(window_subclass_proc), WINDOW_SUBCLASS_ID, 0)
         };
         if installed == 0 {
-            Err(format!(
+            Err((format!(
                 "failed to install the Windows titlebar subclass: {}",
                 std::io::Error::last_os_error()
             ))
+            .into())
         } else {
             Ok(())
         }
     }
 
-    pub fn set_maximize_button_rect(rect: LogicalRect) -> Result<(), String> {
+    pub fn set_maximize_button_rect(rect: LogicalRect) -> crate::error::AppResult<()> {
         *maximize_button_rect()
             .write()
             .map_err(|_| "titlebar hit-test state lock is poisoned".to_string())? = Some(rect);
         Ok(())
     }
 
-    pub fn show_system_menu(window: &WebviewWindow) -> Result<(), String> {
+    pub fn show_system_menu(window: &WebviewWindow) -> crate::error::AppResult<()> {
         let hwnd = window.hwnd().map_err(|error| error.to_string())?.0;
         let mut cursor = POINT::default();
         if unsafe { GetCursorPos(&mut cursor) } == 0 {
-            return Err(format!(
+            return Err((format!(
                 "failed to read the system-menu cursor position: {}",
                 std::io::Error::last_os_error()
-            ));
+            ))
+            .into());
         }
         let menu = unsafe { GetSystemMenu(hwnd, 0) };
         if menu.is_null() {
-            return Err("the Windows system menu is unavailable".to_string());
+            return Err(("the Windows system menu is unavailable".to_string()).into());
         }
 
         unsafe {
@@ -218,10 +226,11 @@ mod platform {
                 std::ptr::null(),
             );
             if command != 0 && PostMessageW(hwnd, WM_SYSCOMMAND, command as usize, 0) == 0 {
-                return Err(format!(
+                return Err((format!(
                     "failed to dispatch the Windows system-menu command: {}",
                     std::io::Error::last_os_error()
-                ));
+                ))
+                .into());
             }
         }
         Ok(())
@@ -231,7 +240,7 @@ mod platform {
         window: &WebviewWindow,
         enabled: bool,
         theme: WindowThemePreference,
-    ) -> Result<WindowMaterialStatus, String> {
+    ) -> crate::error::AppResult<WindowMaterialStatus> {
         let supported =
             windows_build_number().is_some_and(|build| build >= WINDOWS_11_MINIMUM_BUILD);
         let system_transparency_enabled = transparency_enabled();
@@ -489,23 +498,23 @@ mod platform {
         AppHandle, LogicalRect, WebviewWindow, WindowMaterialStatus, WindowThemePreference,
     };
 
-    pub fn setup(_app: &AppHandle) -> Result<(), String> {
+    pub fn setup(_app: &AppHandle) -> crate::error::AppResult<()> {
         Ok(())
     }
 
-    pub fn set_maximize_button_rect(_rect: LogicalRect) -> Result<(), String> {
+    pub fn set_maximize_button_rect(_rect: LogicalRect) -> crate::error::AppResult<()> {
         Ok(())
     }
 
-    pub fn show_system_menu(_window: &WebviewWindow) -> Result<(), String> {
-        Err("the Windows system menu is unavailable on this platform".to_string())
+    pub fn show_system_menu(_window: &WebviewWindow) -> crate::error::AppResult<()> {
+        Err(("the Windows system menu is unavailable on this platform".to_string()).into())
     }
 
     pub fn set_material(
         _window: &WebviewWindow,
         _enabled: bool,
         _theme: WindowThemePreference,
-    ) -> Result<WindowMaterialStatus, String> {
+    ) -> crate::error::AppResult<WindowMaterialStatus> {
         Ok(WindowMaterialStatus {
             supported: false,
             system_transparency_enabled: false,
