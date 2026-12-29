@@ -249,6 +249,7 @@ impl ServiceRuntime {
             json!({ "path": config::mihomo_path_string(&self.config_path()) }),
         )
         .await
+        .map_err(String::from)
     }
     pub(crate) async fn apply_profile(
         &self,
@@ -295,6 +296,7 @@ impl ServiceRuntime {
                 )
                 .await
                 .map(|_| ())
+                .map_err(String::from)
             } else {
                 Err("旧 Runtime 配置文件恢复失败".to_string())
             };
@@ -381,6 +383,7 @@ impl ServiceRuntime {
                 )
                 .await
                 .map(|_| ())
+                .map_err(String::from)
             } else {
                 Err("旧 Runtime 配置文件恢复失败".to_string())
             };

@@ -429,7 +429,9 @@ impl ServiceRuntime {
         let (configured_mixed_port, _) = self.runtime_config()?;
         let mixed_port =
             config::actual_runtime_mixed_port_at(&self.data_dir).unwrap_or(configured_mixed_port);
-        mihomo::core_ready_for_pid(mixed_port, managed_pid).await
+        mihomo::core_ready_for_pid(mixed_port, managed_pid)
+            .await
+            .map_err(String::from)
     }
     pub(crate) fn stop_owned_child_for_retry(&self) -> Result<(), String> {
         if let Some(mut child) = self

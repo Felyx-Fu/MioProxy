@@ -21,7 +21,9 @@ pub async fn mihomo_start(
         .map_err(crate::error::AppError::core)
 }
 
-pub(crate) async fn start_owned_for_lifecycle(app: &AppHandle) -> Result<CoreStatus, String> {
+pub(crate) async fn start_owned_for_lifecycle(
+    app: &AppHandle,
+) -> crate::error::AppResult<CoreStatus> {
     let _lifecycle = CORE_LIFECYCLE_LOCK.lock().await;
     let state = app.state::<CoreState>();
     start_gui_owned(app, state.inner()).await
@@ -30,7 +32,7 @@ pub(crate) async fn start_owned_for_lifecycle(app: &AppHandle) -> Result<CoreSta
 pub(crate) async fn start_gui_owned(
     app: &AppHandle,
     state: &CoreState,
-) -> Result<CoreStatus, String> {
+) -> crate::error::AppResult<CoreStatus> {
     let existing_status = gui_owned_status(app, state).await?;
     if existing_status.state == CoreUserState::Ready {
         set_last_error(state, None)?;
@@ -53,7 +55,7 @@ pub(crate) async fn start_gui_owned(
         .map_err(|_| "CoreState 锁异常")?
         .is_some()
     {
-        return Err("Mihomo 正在执行退出恢复，请稍后重试".to_string());
+        return Err(("Mihomo 正在执行退出恢复，请稍后重试".to_string()).into());
     }
 
     if persisted_service_core_pid_if_ready(app).await?.is_some() {
@@ -67,7 +69,7 @@ pub(crate) async fn start_gui_owned(
     }
 
     if is_running().await {
-        return Err("检测到非 MioProxy 管理的 Mihomo，拒绝接管或复用".to_string());
+        return Err(("检测到非 MioProxy 管理的 Mihomo，拒绝接管或复用".to_string()).into());
     }
 
     set_last_error(state, None)?;
@@ -78,7 +80,7 @@ pub(crate) async fn start_gui_owned(
         crate::config::clear_actual_runtime_mixed_port_at(&dir)?;
         let mixed_port =
             crate::config::prepare_runtime_resources_at(&config, CONTROLLER, secret())?;
-        Ok::<_, String>((dir, config, mixed_port))
+        Ok::<_, crate::error::AppError>((dir, config, mixed_port))
     })();
     let (dir, config, mixed_port) = record_start_result(state, prepared)?;
     let bundled_geodata_dirs = crate::config::bundled_geodata_dirs(app);
@@ -106,7 +108,7 @@ pub(crate) async fn start_gui_owned(
             })?;
             if let Err(retry_error) = validate_gui_config(app, &dir, &config).await {
                 let restore_error = replacement.restore().err();
-                return Err(match restore_error {
+                return Err((match restore_error {
                     Some(restore_error) => format!(
                         "Mihomo 启动前配置校验失败（{}），已保留当前 Runtime；geodata 回滚失败：{restore_error}；重试错误：{retry_error}",
                         crate::geodata::validation_category(&retry_error)
@@ -115,20 +117,23 @@ pub(crate) async fn start_gui_owned(
                         "Mihomo 启动前配置校验失败（{}），已保留当前 Runtime：{retry_error}",
                         crate::geodata::validation_category(&retry_error)
                     ),
-                });
+                }).into());
             }
         } else {
-            return Err(format!(
+            return Err((format!(
                 "Mihomo 启动前配置校验失败（{}）：{error}",
                 crate::geodata::validation_category(&error)
-            ));
+            ))
+            .into());
         }
     }
     let command = record_start_result(
         state,
-        app.shell()
-            .sidecar("mihomo")
-            .map_err(|e| format!("找不到 Mihomo sidecar：{e}。请先运行 npm run mihomo:setup")),
+        app.shell().sidecar("mihomo").map_err(|e| {
+            crate::error::AppError::from(format!(
+                "找不到 Mihomo sidecar：{e}。请先运行 npm run mihomo:setup"
+            ))
+        }),
     )?
     .args(vec![
         "-d".to_string(),
@@ -139,7 +144,9 @@ pub(crate) async fn start_gui_owned(
 
     let (mut rx, child) = record_start_result(
         state,
-        command.spawn().map_err(|e| format!("Mihomo 启动失败：{e}")),
+        command
+            .spawn()
+            .map_err(|e| crate::error::AppError::from(format!("Mihomo 启动失败：{e}"))),
     )?;
     let spawned_pid = child.pid();
     state.stop_requested.store(false, Ordering::SeqCst);
@@ -231,7 +238,7 @@ pub(crate) async fn start_gui_owned(
                     let error = format!("保存 Mihomo Ready 监听状态失败：{error}");
                     set_last_error(state, Some(error.clone()))?;
                     let _ = app.emit("mihomo-crashed", ());
-                    return Err(error);
+                    return Err((error).into());
                 }
                 state.ready_observed.store(true, Ordering::SeqCst);
                 traffic::start(app);
@@ -268,7 +275,7 @@ pub(crate) async fn start_gui_owned(
     set_last_error(state, Some(error.clone()))?;
     crate::diagnostics::record_event(app, "error", "mihomo", &error);
     let _ = app.emit("mihomo-crashed", ());
-    Err(error)
+    Err((error).into())
 }
 
 #[tauri::command]
@@ -325,7 +332,7 @@ pub async fn mihomo_stop(
         .map_err(crate::error::AppError::core)
 }
 
-pub(crate) async fn stop_owned_for_update(app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn stop_owned_for_update(app: &AppHandle) -> crate::error::AppResult<()> {
     let _lifecycle = CORE_LIFECYCLE_LOCK.lock().await;
     if !owns_core(app) {
         return Ok(());
@@ -348,7 +355,7 @@ pub(crate) async fn stop_owned_for_update(app: &AppHandle) -> Result<(), String>
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    Err("GUI 管理的 Mihomo 未能在 5 秒内停止，拒绝更新".to_string())
+    Err(("GUI 管理的 Mihomo 未能在 5 秒内停止，拒绝更新".to_string()).into())
 }
 
 #[tauri::command]

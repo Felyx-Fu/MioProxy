@@ -95,7 +95,6 @@ pub(crate) async fn apply_config(
             )
             .await
             .map(|_| ())
-            .map_err(crate::error::AppError::from)
         } else {
             Err(crate::error::AppError::from(
                 "旧 Runtime 配置文件恢复失败".to_string(),

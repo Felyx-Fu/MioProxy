@@ -74,7 +74,7 @@ pub(crate) fn controller_failure_readiness(failures: &[ControllerFailureKind]) -
 pub(crate) fn listener_ownership_readiness(
     mixed_port: u16,
     managed_pid: u32,
-) -> Result<CoreReadiness, String> {
+) -> crate::error::AppResult<CoreReadiness> {
     let listeners = crate::config::windows_tcp_listener_diagnostics(mixed_port, Some(managed_pid))?;
     let readiness = listener_readiness(&listeners, mixed_port, managed_pid);
     if !matches!(readiness, CoreReadiness::Ready) {
@@ -103,7 +103,10 @@ pub(crate) async fn authenticated_controller_ready() -> bool {
     version.is_ok() && proxies.is_ok()
 }
 
-pub(crate) async fn core_ready_for_pid(mixed_port: u16, managed_pid: u32) -> Result<bool, String> {
+pub(crate) async fn core_ready_for_pid(
+    mixed_port: u16,
+    managed_pid: u32,
+) -> crate::error::AppResult<bool> {
     let (version, proxies) = tokio::join!(api_get("/version"), api_get("/proxies"));
     let version_authenticated = version.is_ok();
     let proxies_authenticated = proxies.is_ok();
@@ -122,7 +125,7 @@ pub(crate) async fn core_ready_for_pid(mixed_port: u16, managed_pid: u32) -> Res
 pub(crate) async fn core_readiness_for_pid(
     mixed_port: u16,
     managed_pid: u32,
-) -> Result<CoreReadiness, String> {
+) -> crate::error::AppResult<CoreReadiness> {
     let initial_ownership = listener_ownership_readiness(mixed_port, managed_pid)?;
     if !matches!(initial_ownership, CoreReadiness::Ready) {
         return Ok(initial_ownership);
@@ -158,18 +161,18 @@ pub(crate) fn owns_core<R: Runtime>(app: &AppHandle<R>) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn managed_pid(state: &CoreState) -> Result<Option<u32>, String> {
+pub(crate) fn managed_pid(state: &CoreState) -> crate::error::AppResult<Option<u32>> {
     state
         .child
         .lock()
         .map(|child| child.as_ref().map(CommandChild::pid))
-        .map_err(|_| "CoreState 锁异常".to_string())
+        .map_err(|_| crate::error::AppError::from("CoreState 锁异常".to_string()))
 }
 
 pub(crate) fn take_managed_child_if_pid(
     state: &CoreState,
     expected_pid: u32,
-) -> Result<Option<CommandChild>, String> {
+) -> crate::error::AppResult<Option<CommandChild>> {
     let mut child = state.child.lock().map_err(|_| "CoreState 锁异常")?;
     if child
         .as_ref()
@@ -184,7 +187,7 @@ pub(crate) fn take_managed_child_if_pid(
 pub(crate) fn stop_child_after_failed_start(
     state: &CoreState,
     expected_pid: u32,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     state.stop_requested.store(true, Ordering::SeqCst);
     if let Some(child) = take_managed_child_if_pid(state, expected_pid)? {
         let _ = child.kill();
@@ -212,7 +215,10 @@ pub(crate) fn gui_status_is_authoritative(state: CoreUserState, has_managed_chil
     has_managed_child || matches!(state, CoreUserState::Ready | CoreUserState::Starting)
 }
 
-pub(crate) fn set_last_error(state: &CoreState, error: Option<String>) -> Result<(), String> {
+pub(crate) fn set_last_error(
+    state: &CoreState,
+    error: Option<String>,
+) -> crate::error::AppResult<()> {
     *state
         .last_error
         .lock()
@@ -222,25 +228,29 @@ pub(crate) fn set_last_error(state: &CoreState, error: Option<String>) -> Result
 
 pub(crate) fn record_start_result<T>(
     state: &CoreState,
-    result: Result<T, String>,
-) -> Result<T, String> {
-    result.map_err(|error| match set_last_error(state, Some(error.clone())) {
-        Ok(()) => error,
-        Err(state_error) => format!("{error}；记录 Core Error 失败：{state_error}"),
-    })
+    result: crate::error::AppResult<T>,
+) -> crate::error::AppResult<T> {
+    result.map_err(
+        |error| match set_last_error(state, Some(error.message().to_string())) {
+            Ok(()) => error,
+            Err(state_error) => crate::error::AppError::from(format!(
+                "{error}；记录 Core Error 失败：{state_error}"
+            )),
+        },
+    )
 }
 
-pub(crate) fn last_error(state: &CoreState) -> Result<Option<String>, String> {
+pub(crate) fn last_error(state: &CoreState) -> crate::error::AppResult<Option<String>> {
     state
         .last_error
         .lock()
         .map(|error| error.clone())
-        .map_err(|_| "CoreState 锁异常".to_string())
+        .map_err(|_| crate::error::AppError::from("CoreState 锁异常".to_string()))
 }
 
 pub(crate) async fn persisted_service_core_pid_if_ready(
     app: &AppHandle,
-) -> Result<Option<u32>, String> {
+) -> crate::error::AppResult<Option<u32>> {
     let Some(pid) = crate::service::persisted_managed_core_pid(app) else {
         return Ok(None);
     };
@@ -251,7 +261,7 @@ pub(crate) async fn persisted_service_core_pid_if_ready(
     }
 }
 
-pub(crate) async fn ensure_managed_core(app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn ensure_managed_core(app: &AppHandle) -> crate::error::AppResult<()> {
     let state = app.state::<CoreState>();
     if let Some(pid) = managed_pid(state.inner())? {
         if core_ready_for_pid(mixed_port(app)?, pid).await? {
@@ -262,18 +272,18 @@ pub(crate) async fn ensure_managed_core(app: &AppHandle) -> Result<(), String> {
         if status.owns_core && status.core.running {
             return Ok(());
         }
-        return Err("当前 Mihomo 未由 MioProxy 管理，拒绝执行控制操作".to_string());
+        return Err(("当前 Mihomo 未由 MioProxy 管理，拒绝执行控制操作".to_string()).into());
     }
     if persisted_service_core_pid_if_ready(app).await?.is_some() {
         return Ok(());
     }
     if is_running().await {
-        return Err("检测到非 MioProxy 管理的 Mihomo，拒绝执行控制操作".to_string());
+        return Err(("检测到非 MioProxy 管理的 Mihomo，拒绝执行控制操作".to_string()).into());
     }
-    Err("Mihomo 尚未启动".to_string())
+    Err(("Mihomo 尚未启动".to_string()).into())
 }
 
-pub(crate) fn mixed_port(app: &AppHandle) -> Result<u16, String> {
+pub(crate) fn mixed_port(app: &AppHandle) -> crate::error::AppResult<u16> {
     let (_, config) = runtime_paths(app)?;
     let Some(content) = crate::config::read_text_file_at(&config, "读取 Mihomo 配置")? else {
         return Ok(7890);
@@ -283,7 +293,7 @@ pub(crate) fn mixed_port(app: &AppHandle) -> Result<u16, String> {
     Ok(runtime.mixed_port.unwrap_or(7890))
 }
 
-pub(crate) fn configured_mode(app: &AppHandle) -> Result<String, String> {
+pub(crate) fn configured_mode(app: &AppHandle) -> crate::error::AppResult<String> {
     let (_, config) = runtime_paths(app)?;
     let Some(content) = crate::config::read_text_file_at(&config, "读取 Mihomo 配置")? else {
         return Ok("rule".to_string());
@@ -293,7 +303,7 @@ pub(crate) fn configured_mode(app: &AppHandle) -> Result<String, String> {
     Ok(runtime.mode.unwrap_or_else(|| "rule".to_string()))
 }
 
-pub(crate) async fn authoritative_mode(app: &AppHandle) -> Result<String, String> {
+pub(crate) async fn authoritative_mode(app: &AppHandle) -> crate::error::AppResult<String> {
     let configured = configured_mode(app)?;
     let Ok(value) = api_get("/configs").await else {
         return Ok(configured);
@@ -309,7 +319,7 @@ pub(crate) async fn status_for(
     app: &AppHandle,
     state: CoreUserState,
     recovery_message: Option<String>,
-) -> Result<CoreStatus, String> {
+) -> crate::error::AppResult<CoreStatus> {
     let (_, config) = runtime_paths(app)?;
     let current_mode = if state == CoreUserState::Ready {
         authoritative_mode(app).await?
@@ -330,7 +340,7 @@ pub(crate) async fn status_for(
 pub(crate) async fn gui_owned_status(
     app: &AppHandle,
     state: &CoreState,
-) -> Result<CoreStatus, String> {
+) -> crate::error::AppResult<CoreStatus> {
     let pid = managed_pid(state)?;
     let mut probe_error = None;
     let ready = if let Some(pid) = pid {

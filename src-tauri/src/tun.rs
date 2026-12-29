@@ -585,7 +585,7 @@ async fn load_tun_runtime(app: &AppHandle) -> Result<(), String> {
     .await
     .map_err(|error| format!("Mihomo 加载 TUN Runtime 失败：{error}"))?;
     config::verify_controller_runtime(Some(true)).await?;
-    mihomo::ensure_managed_core(app).await
+    mihomo::ensure_managed_core(app).await.map_err(String::from)
 }
 
 async fn restore_non_tun_runtime(

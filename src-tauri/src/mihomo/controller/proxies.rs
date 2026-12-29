@@ -500,13 +500,11 @@ pub async fn mihomo_select_proxy(
     result.map_err(crate::error::AppError::core)
 }
 
-pub(crate) fn normalize_mode(value: &str) -> Result<String, String> {
+pub(crate) fn normalize_mode(value: &str) -> crate::error::AppResult<String> {
     let mode = value.trim().to_ascii_lowercase();
     match mode.as_str() {
         "rule" | "global" | "direct" => Ok(mode),
-        _ => Err(format!(
-            "不支持的 Mihomo 模式：{value}（仅支持 rule、global、direct）"
-        )),
+        _ => Err((format!("不支持的 Mihomo 模式：{value}（仅支持 rule、global、direct）")).into()),
     }
 }
 

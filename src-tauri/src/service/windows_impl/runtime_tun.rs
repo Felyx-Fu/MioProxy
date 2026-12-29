@@ -563,7 +563,7 @@ impl ServiceRuntime {
                                 .unwrap_or(configured_mixed_port);
                             mihomo::core_readiness_for_pid(mixed_port, managed_pid).await
                         }
-                        Err(error) => Err(error),
+                        Err(error) => Err(crate::error::AppError::from(error)),
                     };
                     let liveness_error = self.refresh_child().err();
                     child_exited |= self.take_core_exit_pending().unwrap_or(false);
@@ -631,7 +631,7 @@ impl ServiceRuntime {
                             Ok(readiness) => {
                                 failure_reason = Some(core_readiness_failure_message(readiness));
                             }
-                            Err(error) => failure_reason = Some(error),
+                            Err(error) => failure_reason = Some(error.message().to_string()),
                         }
                     }
                 }

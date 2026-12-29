@@ -1,6 +1,8 @@
 use super::*;
 
-pub(crate) fn ensure_default_config(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+pub(crate) fn ensure_default_config(
+    app: &AppHandle,
+) -> crate::error::AppResult<std::path::PathBuf> {
     let (dir, config) = runtime_paths(app)?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
@@ -39,7 +41,7 @@ pub(crate) async fn validate_gui_config(
     app: &AppHandle,
     data_dir: &Path,
     config: &Path,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     let data_dir = crate::config::mihomo_path_string(data_dir);
     let config = crate::config::mihomo_path_string(config);
     let output = app
@@ -58,17 +60,21 @@ pub(crate) async fn validate_gui_config(
     }
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    Err(format!(
+    Err((format!(
         "Mihomo 配置校验失败：{}",
         if stderr.is_empty() { stdout } else { stderr }
     ))
+    .into())
 }
 
-pub(crate) async fn api_get(path: &str) -> Result<Value, String> {
+pub(crate) async fn api_get(path: &str) -> crate::error::AppResult<Value> {
     api_get_with_timeout(path, Duration::from_secs(2)).await
 }
 
-pub(crate) async fn api_get_with_timeout(path: &str, timeout: Duration) -> Result<Value, String> {
+pub(crate) async fn api_get_with_timeout(
+    path: &str,
+    timeout: Duration,
+) -> crate::error::AppResult<Value> {
     api_get_with_timeout_at(&format!("http://{CONTROLLER}"), path, timeout, secret()).await
 }
 
@@ -77,10 +83,10 @@ pub(crate) async fn api_get_with_timeout_at(
     path: &str,
     timeout: Duration,
     bearer: &str,
-) -> Result<Value, String> {
+) -> crate::error::AppResult<Value> {
     api_get_with_timeout_classified_at(base_url, path, timeout, bearer)
         .await
-        .map_err(|error| error.message)
+        .map_err(|error| crate::error::AppError::core(error.message))
 }
 
 pub(crate) async fn api_get_with_timeout_classified_at(
@@ -134,7 +140,7 @@ pub(crate) async fn api_write_with_secret(
     path: &str,
     payload: Value,
     bearer: &str,
-) -> Result<Value, String> {
+) -> crate::error::AppResult<Value> {
     let url = format!("http://{CONTROLLER}{path}");
     let client = Client::builder()
         .timeout(Duration::from_secs(5))
@@ -177,33 +183,34 @@ pub(crate) async fn api_write_with_secret(
         } else {
             safe_body.trim()
         };
-        return Err(format!(
+        return Err((format!(
             "Mihomo Controller 拒绝请求（HTTP {} {}）：{detail}",
             status.as_u16(),
             reason
-        ));
+        ))
+        .into());
     }
     if body.trim().is_empty() {
         return Ok(Value::Null);
     }
     serde_json::from_str(&body).map_err(|error| {
-        format!(
+        crate::error::AppError::from(format!(
             "解析 Mihomo Controller 响应失败：{}；响应：{}",
             logs::redact_controller_response(&error.to_string()),
             logs::redact_controller_response(&body)
-        )
+        ))
     })
 }
 
-pub(crate) async fn api_put(path: &str, payload: Value) -> Result<Value, String> {
+pub(crate) async fn api_put(path: &str, payload: Value) -> crate::error::AppResult<Value> {
     api_write_with_secret(Method::PUT, path, payload, secret()).await
 }
 
-pub(crate) async fn api_patch(path: &str, payload: Value) -> Result<Value, String> {
+pub(crate) async fn api_patch(path: &str, payload: Value) -> crate::error::AppResult<Value> {
     api_write_with_secret(Method::PATCH, path, payload, secret()).await
 }
 
-pub(crate) async fn api_delete(path: &str) -> Result<Value, String> {
+pub(crate) async fn api_delete(path: &str) -> crate::error::AppResult<Value> {
     let url = format!("http://{CONTROLLER}{path}");
     let response = Client::builder()
         .timeout(Duration::from_secs(5))
@@ -220,7 +227,7 @@ pub(crate) async fn api_delete(path: &str) -> Result<Value, String> {
     if body.trim().is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_str(&body).map_err(|e| e.to_string())
+    serde_json::from_str(&body).map_err(|e| crate::error::AppError::from(e.to_string()))
 }
 
 pub(crate) fn effective_delay_url(url: Option<&str>) -> String {
@@ -236,12 +243,12 @@ pub(crate) fn effective_delay_timeout_ms(timeout_ms: Option<u64>) -> u64 {
         .clamp(DELAY_TIMEOUT_MIN_MS, DELAY_TIMEOUT_MAX_MS)
 }
 
-pub(crate) fn delay_request_path(request: &ProxyDelayRequest) -> Result<String, String> {
+pub(crate) fn delay_request_path(request: &ProxyDelayRequest) -> crate::error::AppResult<String> {
     if request.group.trim().is_empty() {
-        return Err("延迟测试请求缺少代理组上下文".to_string());
+        return Err(("延迟测试请求缺少代理组上下文".to_string()).into());
     }
     if request.proxy.trim().is_empty() {
-        return Err("延迟测试请求缺少代理节点".to_string());
+        return Err(("延迟测试请求缺少代理节点".to_string()).into());
     }
 
     let proxy = encode_path_segment(&request.proxy);

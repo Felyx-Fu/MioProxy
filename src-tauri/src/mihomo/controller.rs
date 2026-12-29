@@ -113,7 +113,7 @@ pub(crate) const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 #[cfg(windows)]
 pub(crate) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-pub(crate) fn read_existing_secret(path: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read_existing_secret(path: &Path) -> crate::error::AppResult<Option<String>> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -121,7 +121,7 @@ pub(crate) fn read_existing_secret(path: &Path) -> Result<Option<String>, String
     let mut file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("读取 Mihomo Controller 令牌失败：{error}")),
+        Err(error) => return Err((format!("读取 Mihomo Controller 令牌失败：{error}")).into()),
     };
     #[cfg(windows)]
     {
@@ -129,7 +129,9 @@ pub(crate) fn read_existing_secret(path: &Path) -> Result<Option<String>, String
             .metadata()
             .map_err(|e| format!("检查 Mihomo Controller 令牌失败：{e}"))?;
         if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err("拒绝读取 Reparse Point 形式的 Mihomo Controller 令牌".to_string());
+            return Err(
+                ("拒绝读取 Reparse Point 形式的 Mihomo Controller 令牌".to_string()).into(),
+            );
         }
     }
     let mut value = String::new();
@@ -143,7 +145,7 @@ pub(crate) fn read_existing_secret(path: &Path) -> Result<Option<String>, String
     }
 }
 
-pub(crate) fn initialize_secret(data_dir: &Path) -> Result<(), String> {
+pub(crate) fn initialize_secret(data_dir: &Path) -> crate::error::AppResult<()> {
     fs::create_dir_all(data_dir).map_err(|e| format!("创建 Mihomo 数据目录失败：{e}"))?;
     let path = data_dir.join(CONTROLLER_SECRET_FILE);
     let secret = match read_existing_secret(&path)? {
@@ -167,12 +169,12 @@ pub(crate) fn initialize_secret(data_dir: &Path) -> Result<(), String> {
                         drop(file);
                         let cleanup =
                             crate::config::remove_file(&path, "清理不完整 Mihomo Controller 令牌");
-                        return Err(match cleanup {
+                        return Err((match cleanup {
                             Ok(()) => format!("保存 Mihomo Controller 令牌失败：{error}"),
                             Err(cleanup_error) => format!(
                                 "保存 Mihomo Controller 令牌失败：{error}；清理不完整令牌文件失败：{cleanup_error}"
                             ),
-                        });
+                        }).into());
                     }
                     candidate
                 }
@@ -185,18 +187,21 @@ pub(crate) fn initialize_secret(data_dir: &Path) -> Result<(), String> {
                         }
                         std::thread::sleep(Duration::from_millis(5));
                     }
-                    winner
-                        .ok_or_else(|| "读取并发初始化的 Mihomo Controller 令牌失败".to_string())?
+                    winner.ok_or_else(|| {
+                        crate::error::AppError::from(
+                            "读取并发初始化的 Mihomo Controller 令牌失败".to_string(),
+                        )
+                    })?
                 }
                 Err(error) => {
-                    return Err(format!("创建 Mihomo Controller 令牌文件失败：{error}"));
+                    return Err((format!("创建 Mihomo Controller 令牌文件失败：{error}")).into());
                 }
             }
         }
     };
     if let Some(current) = CONTROLLER_SECRET.get() {
         if current != &secret {
-            return Err("MioProxy 已使用另一份 Mihomo Controller 令牌初始化".to_string());
+            return Err(("MioProxy 已使用另一份 Mihomo Controller 令牌初始化".to_string()).into());
         }
         return Ok(());
     }
@@ -217,7 +222,7 @@ pub(crate) fn initialize_secret(data_dir: &Path) -> Result<(), String> {
     }
     CONTROLLER_SECRET
         .set(secret)
-        .map_err(|_| "初始化 Mihomo Controller 令牌失败".to_string())
+        .map_err(|_| crate::error::AppError::from("初始化 Mihomo Controller 令牌失败".to_string()))
 }
 
 pub(crate) fn secret() -> &'static str {
@@ -314,7 +319,7 @@ pub(crate) struct RuntimeProxyMemberContext {
 
 pub(crate) fn runtime_paths(
     app: &AppHandle,
-) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+) -> crate::error::AppResult<(std::path::PathBuf, std::path::PathBuf)> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let config = dir.join("config.yaml");
     Ok((dir, config))
