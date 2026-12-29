@@ -14,3 +14,8 @@ src-tauri/binaries/*.exe
 
 .playwright-cli/
 output/
+
+*.log
+.env
+.env.*
+!.env.example

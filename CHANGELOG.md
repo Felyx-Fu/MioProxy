@@ -5,6 +5,14 @@ release live in [`docs/releases/`](docs/releases/).
 
 ## Unreleased
 
+- Logs page now pulls log history on open, so very early startup entries
+  emitted before the UI listener mounts are shown too (deduplicated by
+  sequence number, graceful fallback on timeout).
+- Internal error migration complete: all remaining `Result<_, String>`
+  signatures moved to structured `AppError` in five batches; error
+  messages unchanged, no behavior change.
+- Frontend tests 142 → 150.
+
 ## v1.0.6 — Unified Logs & Clearer Errors (2026-12-26)
 
 - App logs unified onto the Logs page: all 27 GUI-process `eprintln!`

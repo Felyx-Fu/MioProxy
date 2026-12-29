@@ -32,7 +32,10 @@ rules, traffic, connections, and logs.
 
 - **Mihomo-managed core** — MioProxy manages a separate Mihomo core and keeps
   its runtime state behind the application and Windows Service boundary.
-- **Subscriptions and profiles** — Add, update, and apply subscription profiles from the desktop UI.
+- **Subscriptions and profiles** — Add, update, and apply subscription
+  profiles from the desktop UI. URI subscriptions cover 12 protocols:
+  VLESS, Hysteria2, TUIC, Shadowsocks, Trojan, VMess, AnyTLS, SOCKS5,
+  HTTP(S), Hysteria v1, WireGuard, and Snell.
 - **Proxy groups and node selection** — Inspect groups, switch nodes, and
   choose the active route without leaving the application.
 - **Latency testing** — Test node reachability and compare latency when
@@ -43,7 +46,13 @@ rules, traffic, connections, and logs.
 - **Rules, GeoSite, and GeoIP** — Work with rule modes and geodata-backed
   routing controls.
 - **Connections, traffic, and logs** — Inspect active connections, traffic
-  flow, runtime logs, and recent activity.
+  flow, and recent activity. App and core logs are unified on one Logs page
+  (redacted, category-prefixed, filterable), and early startup logs are
+  pulled from history so nothing is missed.
+- **Structured errors** — Backend failures are classified into 9 categories
+  (config, network, core, permission, subscription, service, update, IO,
+  internal); the UI shows a plain-language hint while the original message
+  stays available for logs and diagnostics.
 - **Windows desktop integration** — Use a native Tauri window, tray controls,
   Windows Service integration, and a desktop-oriented settings flow.
 - **Secure updates** — Tauri updater artifacts and metadata are protected by
