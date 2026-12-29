@@ -3,7 +3,7 @@
 All notable changes to MioProxy are documented here. Detailed notes for each
 release live in [`docs/releases/`](docs/releases/).
 
-## Unreleased
+## v1.0.7 — Complete Log History & Structured Errors Everywhere (2026-12-29)
 
 - Logs page now pulls log history on open, so very early startup entries
   emitted before the UI listener mounts are shown too (deduplicated by
@@ -12,6 +12,8 @@ release live in [`docs/releases/`](docs/releases/).
   signatures moved to structured `AppError` in five batches; error
   messages unchanged, no behavior change.
 - Frontend tests 142 → 150.
+
+See [`docs/releases/v1.0.7.md`](docs/releases/v1.0.7.md).
 
 ## v1.0.6 — Unified Logs & Clearer Errors (2026-12-26)
 
