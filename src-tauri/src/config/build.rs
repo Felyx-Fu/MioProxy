@@ -3,7 +3,7 @@ use super::*;
 pub(crate) fn build_value(
     app: &AppHandle,
     profile_id: &str,
-) -> Result<(profiles::Profile, Value, bool), String> {
+) -> crate::error::AppResult<(profiles::Profile, Value, bool)> {
     let built = build_value_at(&app_data_dir(app)?, profile_id)?;
     Ok((built.profile, built.value, built.override_active))
 }
@@ -108,7 +108,7 @@ pub(crate) fn dns_value(settings: &DnsSettings) -> Value {
 pub(crate) fn write_override_value(
     app: &AppHandle,
     value: &Value,
-) -> Result<OverrideSnapshot, String> {
+) -> crate::error::AppResult<OverrideSnapshot> {
     validate_config(&serde_yaml::to_value(value).map_err(|e| e.to_string())?)?;
     let content = if value.as_mapping().is_some_and(Mapping::is_empty) {
         String::new()
@@ -128,12 +128,15 @@ pub(crate) fn write_override_value(
 
 pub(crate) async fn ensure_override_editable(
     app: &AppHandle,
-) -> Result<tokio::sync::MutexGuard<'static, ()>, String> {
+) -> crate::error::AppResult<tokio::sync::MutexGuard<'static, ()>> {
     crate::ensure_mutations_allowed(app)?;
     Ok(crate::tun::lock_transitions().await)
 }
 
-pub(crate) fn restore_override_content_at(data_dir: &Path, content: &str) -> Result<(), String> {
+pub(crate) fn restore_override_content_at(
+    data_dir: &Path,
+    content: &str,
+) -> crate::error::AppResult<()> {
     let value = if content.trim().is_empty() {
         empty_mapping()
     } else {
@@ -141,22 +144,25 @@ pub(crate) fn restore_override_content_at(data_dir: &Path, content: &str) -> Res
             .map_err(|e| format!("恢复 Local Override 失败：{e}"))?
     };
     if !value.is_mapping() {
-        return Err("恢复的 Local Override 根节点必须是 YAML 对象".to_string());
+        return Err(("恢复的 Local Override 根节点必须是 YAML 对象".to_string()).into());
     }
     validate_config(&value)?;
     let path = override_path_at(data_dir);
     write_atomic(&path, content.as_bytes())
 }
 
-pub(crate) fn restore_override_content(app: &AppHandle, content: &str) -> Result<(), String> {
+pub(crate) fn restore_override_content(
+    app: &AppHandle,
+    content: &str,
+) -> crate::error::AppResult<()> {
     restore_override_content_at(&app_data_dir(app)?, content)
 }
 
-pub(crate) fn set_tun_enabled_at(data_dir: &Path, enabled: bool) -> Result<(), String> {
+pub(crate) fn set_tun_enabled_at(data_dir: &Path, enabled: bool) -> crate::error::AppResult<()> {
     let mut value = read_runtime_override_value_at(data_dir)?;
-    let map = value
-        .as_mapping_mut()
-        .ok_or_else(|| "Runtime Override 根节点必须是 YAML 对象".to_string())?;
+    let map = value.as_mapping_mut().ok_or_else(|| {
+        crate::error::AppError::from("Runtime Override 根节点必须是 YAML 对象".to_string())
+    })?;
     if !enabled {
         map.remove(value_key("tun"));
         map.remove(value_key("dns"));
@@ -172,15 +178,15 @@ pub(crate) fn set_tun_enabled_at(data_dir: &Path, enabled: bool) -> Result<(), S
     }
     let existing_tun = map.remove(value_key("tun")).unwrap_or_else(empty_mapping);
     let mut tun = existing_tun;
-    let tun_map = tun
-        .as_mapping_mut()
-        .ok_or_else(|| "Runtime Override 的 tun 必须是 YAML 对象".to_string())?;
+    let tun_map = tun.as_mapping_mut().ok_or_else(|| {
+        crate::error::AppError::from("Runtime Override 的 tun 必须是 YAML 对象".to_string())
+    })?;
     tun_map.insert(value_key("enable"), Value::Bool(enabled));
     let existing_dns = map.remove(value_key("dns")).unwrap_or_else(empty_mapping);
     let mut dns = existing_dns;
-    let dns_map = dns
-        .as_mapping_mut()
-        .ok_or_else(|| "Runtime Override 的 dns 必须是 YAML 对象".to_string())?;
+    let dns_map = dns.as_mapping_mut().ok_or_else(|| {
+        crate::error::AppError::from("Runtime Override 的 dns 必须是 YAML 对象".to_string())
+    })?;
     dns_map.insert(value_key("enable"), Value::Bool(true));
     map.insert(value_key("dns"), dns);
     tun_map.insert(value_key("stack"), Value::String("mixed".to_string()));
@@ -202,6 +208,6 @@ pub(crate) fn set_tun_enabled_at(data_dir: &Path, enabled: bool) -> Result<(), S
     write_atomic(&runtime_override_path_at(data_dir), content.as_bytes())
 }
 
-pub(crate) fn set_tun_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
+pub(crate) fn set_tun_enabled(app: &AppHandle, enabled: bool) -> crate::error::AppResult<()> {
     set_tun_enabled_at(&app_data_dir(app)?, enabled)
 }

@@ -1,18 +1,20 @@
 use super::*;
 
-pub(crate) fn app_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    app.path().app_data_dir().map_err(|e| e.to_string())
+pub(crate) fn app_data_dir(app: &AppHandle) -> crate::error::AppResult<std::path::PathBuf> {
+    app.path()
+        .app_data_dir()
+        .map_err(|e| crate::error::AppError::from(e.to_string()))
 }
 
-pub(crate) fn config_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+pub(crate) fn config_path(app: &AppHandle) -> crate::error::AppResult<std::path::PathBuf> {
     Ok(app_data_dir(app)?.join("config.yaml"))
 }
 
-pub(crate) fn override_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+pub(crate) fn override_path(app: &AppHandle) -> crate::error::AppResult<std::path::PathBuf> {
     Ok(app_data_dir(app)?.join(OVERRIDE_FILE))
 }
 
-pub(crate) fn candidate_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+pub(crate) fn candidate_path(app: &AppHandle) -> crate::error::AppResult<std::path::PathBuf> {
     Ok(app_data_dir(app)?.join(CANDIDATE_FILE))
 }
 
@@ -70,7 +72,7 @@ pub(crate) async fn load_candidate_with_geodata(
     data_dir: &Path,
     candidate: &Path,
     bundled_dirs: &[PathBuf],
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     crate::geodata::ensure_for_candidate(data_dir, candidate, bundled_dirs).await?;
     match mihomo::api_put(
         "/configs?force=true",
@@ -98,7 +100,7 @@ pub(crate) async fn load_candidate_with_geodata(
                 Ok(_) => Ok(()),
                 Err(retry_error) => {
                     let restore_error = replacement.restore().err();
-                    Err(match restore_error {
+                    Err((match restore_error {
                         Some(restore_error) => format!(
                             "Mihomo 配置校验失败（{}），已保留当前配置；geodata 回滚失败：{restore_error}；重试错误：{retry_error}",
                             crate::geodata::validation_category(&retry_error)
@@ -107,11 +109,11 @@ pub(crate) async fn load_candidate_with_geodata(
                             "Mihomo 配置校验失败（{}），已保留当前配置；重试错误：{retry_error}",
                             crate::geodata::validation_category(&retry_error)
                         ),
-                    })
+                    }).into())
                 }
             }
         }
-        Err(error) => Err(error),
+        Err(error) => Err((error).into()),
     }
 }
 
@@ -248,7 +250,7 @@ pub(crate) fn preserve_failed_runtime_diagnostics_at(
     candidate_yaml: &str,
     stage: &str,
     error: &str,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     let diagnostics_dir = data_dir.join(RUNTIME_FAILURE_DIAGNOSTICS_DIR);
     fs::create_dir_all(&diagnostics_dir)
         .map_err(|error| format!("创建 Runtime 诊断目录失败：{error}"))?;

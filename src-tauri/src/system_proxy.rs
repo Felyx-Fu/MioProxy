@@ -199,13 +199,13 @@ fn update_state_path(app: &AppHandle) -> Result<PathBuf, String> {
 fn persist_snapshot(app: &AppHandle, snapshot: &ProxySnapshot) -> Result<(), String> {
     let path = state_path(app)?;
     let bytes = serde_json::to_vec_pretty(snapshot).map_err(|e| e.to_string())?;
-    crate::config::write_atomic(&path, &bytes)
+    crate::config::write_atomic(&path, &bytes).map_err(String::from)
 }
 
 fn persist_update_snapshot(app: &AppHandle, snapshot: &ProxySnapshot) -> Result<(), String> {
     let path = update_state_path(app)?;
     let bytes = serde_json::to_vec_pretty(snapshot).map_err(|e| e.to_string())?;
-    crate::config::write_atomic(&path, &bytes)
+    crate::config::write_atomic(&path, &bytes).map_err(String::from)
 }
 
 fn read_persisted_snapshot(app: &AppHandle) -> Result<Option<ProxySnapshot>, String> {
@@ -232,12 +232,12 @@ fn read_update_snapshot(app: &AppHandle) -> Result<Option<ProxySnapshot>, String
 
 fn clear_update_snapshot(app: &AppHandle) -> Result<(), String> {
     let path = update_state_path(app)?;
-    crate::config::remove_file(&path, "删除更新代理恢复文件")
+    crate::config::remove_file(&path, "删除更新代理恢复文件").map_err(String::from)
 }
 
 fn clear_persisted_snapshot(app: &AppHandle) -> Result<(), String> {
     let path = state_path(app)?;
-    crate::config::remove_file(&path, "删除代理状态恢复文件")
+    crate::config::remove_file(&path, "删除代理状态恢复文件").map_err(String::from)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -303,7 +303,10 @@ impl ServiceRuntime {
                 (Ok(()), Ok(())) => format!("应用 Profile 事务失败，已回滚：{error}"),
                 (stable_result, controller_result) => format!(
                     "应用 Profile 事务失败：{error}；Runtime 回滚：{}；Controller 回滚：{}",
-                    stable_result.err().unwrap_or_else(|| "成功".to_string()),
+                    stable_result
+                        .err()
+                        .map(|e| e.message().to_string())
+                        .unwrap_or_else(|| "成功".to_string()),
                     controller_result
                         .err()
                         .unwrap_or_else(|| "成功".to_string())
@@ -386,7 +389,10 @@ impl ServiceRuntime {
                 (Ok(()), Ok(())) => format!("Runtime 重载失败，已回滚：{error}"),
                 (stable_result, controller_result) => format!(
                     "Runtime 重载失败：{error}；文件回滚：{}；Controller 回滚：{}",
-                    stable_result.err().unwrap_or_else(|| "成功".to_string()),
+                    stable_result
+                        .err()
+                        .map(|e| e.message().to_string())
+                        .unwrap_or_else(|| "成功".to_string()),
                     controller_result
                         .err()
                         .unwrap_or_else(|| "成功".to_string())

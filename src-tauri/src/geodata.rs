@@ -47,7 +47,7 @@ pub(crate) struct GeodataReplacement {
 }
 
 impl GeodataReplacement {
-    pub(crate) fn restore(self) -> Result<(), String> {
+    pub(crate) fn restore(self) -> crate::error::AppResult<()> {
         let mut errors = Vec::new();
         for (path, bytes) in self.previous {
             let result = match bytes {
@@ -61,7 +61,7 @@ impl GeodataReplacement {
         if errors.is_empty() {
             Ok(())
         } else {
-            Err(errors.join("；"))
+            Err((errors.join("；")).into())
         }
     }
 }
@@ -82,13 +82,17 @@ fn required_from_value(value: &Value) -> RequiredGeodata {
     required
 }
 
-fn required_from_candidate(candidate: &str) -> Result<RequiredGeodata, String> {
+fn required_from_candidate(candidate: &str) -> crate::error::AppResult<RequiredGeodata> {
     let value = serde_yaml::from_str::<Value>(candidate)
         .map_err(|error| format!("读取候选 Runtime 的 geodata 规则失败：{error}"))?;
     Ok(required_from_value(&value))
 }
 
-fn configured_url(value: &Value, key: &str, default: &str) -> Result<(String, bool), String> {
+fn configured_url(
+    value: &Value,
+    key: &str,
+    default: &str,
+) -> crate::error::AppResult<(String, bool)> {
     let Some(candidate) = value
         .get("geox-url")
         .and_then(Value::as_mapping)
@@ -100,7 +104,7 @@ fn configured_url(value: &Value, key: &str, default: &str) -> Result<(String, bo
     let url = candidate.trim();
     let parsed = reqwest::Url::parse(url).map_err(|_| format!("geodata {key} URL 无效"))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err(format!("geodata {key} URL 必须是 http 或 https 地址"));
+        return Err((format!("geodata {key} URL 必须是 http 或 https 地址")).into());
     }
     Ok((url.to_string(), true))
 }
@@ -142,7 +146,7 @@ fn expected_bundled_digest(file: &str) -> &'static str {
     }
 }
 
-fn bundled_bytes(file: &str, bundled_dirs: &[PathBuf]) -> Result<Option<Vec<u8>>, String> {
+fn bundled_bytes(file: &str, bundled_dirs: &[PathBuf]) -> crate::error::AppResult<Option<Vec<u8>>> {
     for directory in bundled_dirs {
         let path = directory.join(file);
         let Some(bytes) = read_binary_file_at(&path, "读取内置 geodata")? else {
@@ -159,16 +163,17 @@ fn validate_downloaded_geodata(
     file: &str,
     bytes: &[u8],
     expected_sha256: Option<&str>,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     if bytes.len() > MAX_DOWNLOAD_BYTES || !is_nonempty_geodata(bytes) {
-        return Err(format!("下载的 {file} 不像有效 geodata 文件"));
+        return Err((format!("下载的 {file} 不像有效 geodata 文件")).into());
     }
     if let Some(expected) = expected_sha256 {
         let actual = digest(bytes);
         if actual != expected {
-            return Err(format!(
+            return Err((format!(
                 "下载的 {file} SHA-256 {actual} 与 MioProxy 固定摘要 {expected} 不匹配"
-            ));
+            ))
+            .into());
         }
     }
     Ok(())
@@ -178,7 +183,7 @@ async fn download_geodata(
     file: &str,
     url: &str,
     expected_sha256: Option<&str>,
-) -> Result<Vec<u8>, String> {
+) -> crate::error::AppResult<Vec<u8>> {
     let client = Client::builder()
         .timeout(Duration::from_secs(45))
         .build()
@@ -199,19 +204,20 @@ async fn download_geodata(
     Ok(bytes.to_vec())
 }
 
-fn active_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+fn active_bytes(path: &Path) -> crate::error::AppResult<Option<Vec<u8>>> {
     read_binary_file_at(path, "读取现有 geodata")
 }
 
-fn candidate_value(candidate: &str) -> Result<Value, String> {
-    serde_yaml::from_str(candidate).map_err(|error| format!("读取候选 Runtime 失败：{error}"))
+fn candidate_value(candidate: &str) -> crate::error::AppResult<Value> {
+    serde_yaml::from_str(candidate)
+        .map_err(|error| crate::error::AppError::from(format!("读取候选 Runtime 失败：{error}")))
 }
 
 async fn replacement_for(
     data_dir: &Path,
     candidate: &str,
     bundled_dirs: &[PathBuf],
-) -> Result<GeodataReplacement, String> {
+) -> crate::error::AppResult<GeodataReplacement> {
     let value = candidate_value(candidate)?;
     let required = required_from_value(&value);
     if !required.any() {
@@ -254,30 +260,31 @@ async fn replacement_for(
                 download_geodata(file, &url, expected_sha256).await?
             };
             if !is_nonempty_geodata(&bytes) {
-                return Err(format!("{file} staging 内容无效"));
+                return Err((format!("{file} staging 内容无效")).into());
             }
             let staged_path = stage_dir.join(file);
             write_atomic(&staged_path, &bytes)?;
             let staged =
                 active_bytes(&staged_path)?.ok_or_else(|| format!("{file} staging 文件丢失"))?;
             if !is_nonempty_geodata(&staged) {
-                return Err(format!("{file} staging 校验失败"));
+                return Err((format!("{file} staging 校验失败")).into());
             }
             replacement.previous.push((active_path.clone(), previous));
             write_atomic(&active_path, &staged)?;
         }
-        Ok::<(), String>(())
+        Ok::<(), crate::error::AppError>(())
     }
     .await;
     let _ = fs::remove_dir_all(&stage_dir);
     if let Err(error) = result {
         let restore_error = replacement.restore().err();
-        return Err(match restore_error {
+        return Err((match restore_error {
             Some(restore_error) => {
                 format!("替换 geodata 失败：{error}；恢复旧 geodata 失败：{restore_error}")
             }
             None => format!("替换 geodata 失败：{error}"),
-        });
+        })
+        .into());
     }
     Ok(replacement)
 }
@@ -294,9 +301,11 @@ pub(crate) async fn ensure_for_candidate(
     data_dir: &Path,
     candidate_path: &Path,
     bundled_dirs: &[PathBuf],
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     let candidate = crate::config::read_text_file_at(candidate_path, "读取候选 Runtime")?
-        .ok_or_else(|| "候选 Runtime 不存在，无法准备 geodata".to_string())?;
+        .ok_or_else(|| {
+            crate::error::AppError::from("候选 Runtime 不存在，无法准备 geodata".to_string())
+        })?;
     let required = required_from_candidate(&candidate)?;
     if !required.any() {
         return Ok(());
@@ -318,9 +327,11 @@ pub(crate) async fn replace_after_validation_failure(
     data_dir: &Path,
     candidate_path: &Path,
     bundled_dirs: &[PathBuf],
-) -> Result<GeodataReplacement, String> {
+) -> crate::error::AppResult<GeodataReplacement> {
     let candidate = crate::config::read_text_file_at(candidate_path, "读取候选 Runtime")?
-        .ok_or_else(|| "候选 Runtime 不存在，无法恢复 geodata".to_string())?;
+        .ok_or_else(|| {
+            crate::error::AppError::from("候选 Runtime 不存在，无法恢复 geodata".to_string())
+        })?;
     replacement_for(data_dir, &candidate, bundled_dirs).await
 }
 

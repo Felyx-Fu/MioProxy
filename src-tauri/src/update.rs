@@ -127,7 +127,7 @@ fn read_preferences_at(path: &Path) -> Result<UpdatePreferences, String> {
 fn write_preferences_at(path: &Path, preferences: &UpdatePreferences) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(preferences)
         .map_err(|error| format!("序列化更新设置失败：{error}"))?;
-    config::write_atomic(path, &bytes)
+    config::write_atomic(path, &bytes).map_err(String::from)
 }
 
 fn read_checkpoint_at(path: &Path) -> Result<Option<UpdateCheckpoint>, String> {
@@ -142,11 +142,11 @@ fn read_checkpoint_at(path: &Path) -> Result<Option<UpdateCheckpoint>, String> {
 fn write_checkpoint_at(path: &Path, checkpoint: &UpdateCheckpoint) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(checkpoint)
         .map_err(|error| format!("序列化更新检查点失败：{error}"))?;
-    config::write_atomic(path, &bytes)
+    config::write_atomic(path, &bytes).map_err(String::from)
 }
 
 fn clear_checkpoint_at(path: &Path) -> Result<(), String> {
-    config::remove_file(path, "删除更新检查点")
+    config::remove_file(path, "删除更新检查点").map_err(String::from)
 }
 
 pub(crate) fn parse_version(value: &str) -> Result<Version, String> {

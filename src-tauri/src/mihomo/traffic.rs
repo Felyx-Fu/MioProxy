@@ -172,7 +172,7 @@ fn load_totals(app: &AppHandle) -> StoredTotals {
 fn save_totals(app: &AppHandle, totals: &StoredTotals) -> Result<(), String> {
     let path = totals_path(app).ok_or_else(|| "无法定位每日流量统计目录".to_string())?;
     let content = serde_json::to_vec(totals).map_err(|e| e.to_string())?;
-    crate::config::write_atomic(&path, &content)
+    crate::config::write_atomic(&path, &content).map_err(String::from)
 }
 
 pub fn start(app: &AppHandle) {

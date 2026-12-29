@@ -51,7 +51,7 @@ pub(crate) fn read_profiles(app: &AppHandle) -> Result<Vec<Profile>, String> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    crate::config::write_atomic(path, bytes)
+    crate::config::write_atomic(path, bytes).map_err(String::from)
 }
 
 fn write_profiles(app: &AppHandle, profiles: &[Profile]) -> Result<(), String> {

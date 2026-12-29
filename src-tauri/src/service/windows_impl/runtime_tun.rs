@@ -120,9 +120,11 @@ impl ServiceRuntime {
         {
             self.apply_active_runtime(false).await
         } else if runtime_restore.is_ok() {
-            config::restore_active_runtime_config_at(&self.data_dir).map(|_| ())
+            config::restore_active_runtime_config_at(&self.data_dir)
+                .map(|_| ())
+                .map_err(String::from)
         } else {
-            runtime_restore
+            runtime_restore.map_err(String::from)
         };
         let recovery = recovery.and_then(|_| self.clear_tun_persisted());
         match recovery {
@@ -243,12 +245,15 @@ impl ServiceRuntime {
                         &built.base_value,
                         &yaml,
                     )
-                })(),
+                })()
+                .map_err(String::from),
                 None => Err("旧 TUN 会话缺少 Profile".to_string()),
             },
             (TunRuntimeRestorePath::ActiveRuntime, true) => self.apply_active_runtime(false).await,
             (TunRuntimeRestorePath::ActiveRuntime, false) => {
-                config::restore_active_runtime_config_at(&self.data_dir).map(|_| ())
+                config::restore_active_runtime_config_at(&self.data_dir)
+                    .map(|_| ())
+                    .map_err(String::from)
             }
         };
         if let Err(error) = restore {

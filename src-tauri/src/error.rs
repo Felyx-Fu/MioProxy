@@ -154,6 +154,15 @@ impl fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 
+/// Lets existing `&str`-taking helpers (diagnostics notes, classifiers)
+/// accept `&AppError` without churn at every call site.
+impl std::ops::Deref for AppError {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.message()
+    }
+}
+
 impl From<String> for AppError {
     fn from(message: String) -> Self {
         Self::classify(message)
@@ -163,6 +172,15 @@ impl From<String> for AppError {
 impl From<&str> for AppError {
     fn from(message: &str) -> Self {
         Self::classify(message.to_string())
+    }
+}
+
+/// Transitional bridge while internal modules migrate off `Result<_, String>`
+/// in batches: not-yet-migrated callers can still `?` an `AppResult`.
+/// Removed once the last internal String signature is migrated.
+impl From<AppError> for String {
+    fn from(error: AppError) -> Self {
+        error.message().to_string()
     }
 }
 

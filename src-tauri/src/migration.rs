@@ -14,7 +14,7 @@ pub(crate) struct SchemaState {
     pub config_schema_version: u32,
 }
 
-fn schema_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn schema_path(app: &AppHandle) -> crate::error::AppResult<PathBuf> {
     Ok(app
         .path()
         .app_data_dir()
@@ -22,33 +22,36 @@ fn schema_path(app: &AppHandle) -> Result<PathBuf, String> {
         .join(SCHEMA_FILE))
 }
 
-fn read_schema_at(path: &Path) -> Result<Option<SchemaState>, String> {
+fn read_schema_at(path: &Path) -> crate::error::AppResult<Option<SchemaState>> {
     let Some(content) = config::read_text_file_at(path, "读取配置 schema")? else {
         return Ok(None);
     };
-    serde_json::from_str(&content)
-        .map(Some)
-        .map_err(|error| format!("配置 schema 文件损坏：{error}；已保留原文件，不会覆盖用户数据"))
+    serde_json::from_str(&content).map(Some).map_err(|error| {
+        crate::error::AppError::from(format!(
+            "配置 schema 文件损坏：{error}；已保留原文件，不会覆盖用户数据"
+        ))
+    })
 }
 
-fn write_schema_at(path: &Path, state: SchemaState) -> Result<(), String> {
+fn write_schema_at(path: &Path, state: SchemaState) -> crate::error::AppResult<()> {
     let bytes = serde_json::to_vec_pretty(&state).map_err(|error| error.to_string())?;
     config::write_atomic(path, &bytes)
 }
 
-fn migrate_state(state: Option<SchemaState>) -> Result<SchemaState, String> {
+fn migrate_state(state: Option<SchemaState>) -> crate::error::AppResult<SchemaState> {
     let current = state.map(|value| value.config_schema_version).unwrap_or(0);
     if current > CURRENT_SCHEMA_VERSION {
-        return Err(format!(
+        return Err((format!(
             "配置 schema {current} 高于当前支持版本 {CURRENT_SCHEMA_VERSION}；拒绝迁移"
-        ));
+        ))
+        .into());
     }
     Ok(SchemaState {
         config_schema_version: CURRENT_SCHEMA_VERSION,
     })
 }
 
-pub(crate) fn ensure_current(app: &AppHandle) -> Result<SchemaState, String> {
+pub(crate) fn ensure_current(app: &AppHandle) -> crate::error::AppResult<SchemaState> {
     let path = schema_path(app)?;
     let state = migrate_state(read_schema_at(&path)?)?;
     write_schema_at(&path, state)?;

@@ -109,7 +109,7 @@ impl ServiceRuntime {
             desired_running: desired,
         };
         let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
-        write_atomic(&self.core_state_path(), &bytes)
+        write_atomic(&self.core_state_path(), &bytes).map_err(String::from)
     }
     pub(crate) fn core_recovery_message(&self) -> Result<Option<String>, String> {
         self.core_recovery_message
@@ -286,7 +286,7 @@ impl ServiceRuntime {
         };
         let path = self.service_tun_path();
         let bytes = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
-        write_atomic(&path, &bytes)
+        write_atomic(&path, &bytes).map_err(String::from)
     }
     pub(crate) fn ensure_profile_apply_allowed(&self) -> Result<(), String> {
         let status = self
@@ -328,7 +328,7 @@ impl ServiceRuntime {
     }
     pub(crate) fn clear_tun_persisted(&self) -> Result<(), String> {
         let path = self.service_tun_path();
-        config::remove_file(&path, "删除 Service TUN 恢复状态")
+        config::remove_file(&path, "删除 Service TUN 恢复状态").map_err(String::from)
     }
     pub(crate) fn has_tun_recovery(&self) -> bool {
         fs::symlink_metadata(self.service_tun_path()).is_ok()
@@ -473,7 +473,7 @@ rules:
             controller = mihomo::CONTROLLER,
             secret = mihomo::secret(),
         );
-        write_atomic(&self.config_path(), yaml.as_bytes())
+        write_atomic(&self.config_path(), yaml.as_bytes()).map_err(String::from)
     }
     pub(crate) fn refresh_outbound_compatibility(&self) -> Result<bool, String> {
         let current = outbound::resolve()?;

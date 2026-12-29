@@ -256,7 +256,7 @@ fn network_summary(snapshot: tun::NetworkSnapshot) -> NetworkSummary {
     }
 }
 
-fn bundle_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn bundle_path(app: &AppHandle) -> crate::error::AppResult<PathBuf> {
     let directory = app.path().app_data_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     let timestamp = SystemTime::now()
@@ -270,13 +270,15 @@ fn add_json<T: Serialize>(
     archive: &mut ZipWriter<File>,
     name: &str,
     value: &T,
-) -> Result<(), String> {
+) -> crate::error::AppResult<()> {
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     archive
         .start_file(name, options)
         .map_err(|e| e.to_string())?;
     let content = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    archive.write_all(&content).map_err(|e| e.to_string())
+    archive
+        .write_all(&content)
+        .map_err(crate::error::AppError::from)
 }
 
 fn version_string(value: serde_json::Value) -> Option<String> {

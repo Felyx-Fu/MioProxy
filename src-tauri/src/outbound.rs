@@ -121,7 +121,7 @@ fn decide(adapters: &[Adapter]) -> OutboundCompatibility {
 }
 
 #[cfg(windows)]
-pub(crate) fn resolve() -> Result<OutboundCompatibility, String> {
+pub(crate) fn resolve() -> crate::error::AppResult<OutboundCompatibility> {
     use std::{ffi::c_void, ptr};
     use windows_sys::Win32::{
         Foundation::ERROR_BUFFER_OVERFLOW,
@@ -163,7 +163,7 @@ pub(crate) fn resolve() -> Result<OutboundCompatibility, String> {
     if result == ERROR_BUFFER_OVERFLOW {
         buffer.resize(size as usize, 0);
     } else if result != 0 {
-        return Err(format!("GetAdaptersAddresses failed: {result}"));
+        return Err((format!("GetAdaptersAddresses failed: {result}")).into());
     }
     let result = unsafe {
         GetAdaptersAddresses(
@@ -175,7 +175,7 @@ pub(crate) fn resolve() -> Result<OutboundCompatibility, String> {
         )
     };
     if result != 0 {
-        return Err(format!("GetAdaptersAddresses failed: {result}"));
+        return Err((format!("GetAdaptersAddresses failed: {result}")).into());
     }
     let mut route_table = std::ptr::null_mut::<MIB_IPFORWARD_TABLE2>();
     let routes_result = unsafe { GetIpForwardTable2(AF_UNSPEC, &mut route_table) };
@@ -218,7 +218,7 @@ pub(crate) fn resolve() -> Result<OutboundCompatibility, String> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn resolve() -> Result<OutboundCompatibility, String> {
+pub(crate) fn resolve() -> crate::error::AppResult<OutboundCompatibility> {
     Ok(OutboundCompatibility::default())
 }
 

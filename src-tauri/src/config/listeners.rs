@@ -12,12 +12,12 @@ pub(crate) fn listener_owner(owning_pid: Option<u32>, managed_pid: Option<u32>) 
 pub(crate) fn windows_tcp_listener_diagnostics(
     port: u16,
     managed_pid: Option<u32>,
-) -> Result<Vec<TcpListenerDiagnostic>, String> {
+) -> crate::error::AppResult<Vec<TcpListenerDiagnostic>> {
     const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
     const AF_INET: u32 = 2;
     const AF_INET6: u32 = 23;
 
-    unsafe fn table_size(family: u32) -> Result<u32, String> {
+    unsafe fn table_size(family: u32) -> crate::error::AppResult<u32> {
         let mut size = 0;
         let result = GetExtendedTcpTable(
             std::ptr::null_mut(),
@@ -30,11 +30,11 @@ pub(crate) fn windows_tcp_listener_diagnostics(
         if result == ERROR_INSUFFICIENT_BUFFER {
             Ok(size)
         } else {
-            Err(format!("读取 Windows TCP 监听表大小失败：{result}"))
+            Err((format!("读取 Windows TCP 监听表大小失败：{result}")).into())
         }
     }
 
-    unsafe fn read_table(family: u32, size: u32) -> Result<Vec<u8>, String> {
+    unsafe fn read_table(family: u32, size: u32) -> crate::error::AppResult<Vec<u8>> {
         let mut buffer = vec![0u8; size as usize];
         let mut actual_size = size;
         let result = GetExtendedTcpTable(
@@ -48,22 +48,22 @@ pub(crate) fn windows_tcp_listener_diagnostics(
         if result == 0 {
             Ok(buffer)
         } else {
-            Err(format!("读取 Windows TCP 监听表失败：{result}"))
+            Err((format!("读取 Windows TCP 监听表失败：{result}")).into())
         }
     }
 
-    unsafe fn rows<T: Copy>(buffer: &[u8]) -> Result<Vec<T>, String> {
+    unsafe fn rows<T: Copy>(buffer: &[u8]) -> crate::error::AppResult<Vec<T>> {
         if buffer.len() < std::mem::size_of::<u32>() {
-            return Err("Windows TCP 监听表无效".to_string());
+            return Err(("Windows TCP 监听表无效".to_string()).into());
         }
         let count = *(buffer.as_ptr().cast::<u32>()) as usize;
         let row_size = std::mem::size_of::<T>();
-        let rows_size = count
-            .checked_mul(row_size)
-            .ok_or_else(|| "Windows TCP 监听表大小溢出".to_string())?;
+        let rows_size = count.checked_mul(row_size).ok_or_else(|| {
+            crate::error::AppError::from("Windows TCP 监听表大小溢出".to_string())
+        })?;
         let offset = std::mem::size_of::<u32>();
         if buffer.len() < offset + rows_size {
-            return Err("Windows TCP 监听表长度无效".to_string());
+            return Err(("Windows TCP 监听表长度无效".to_string()).into());
         }
         Ok((0..count)
             .map(|index| {
@@ -118,16 +118,16 @@ pub(crate) fn windows_tcp_listener_diagnostics(
 pub(crate) fn windows_tcp_listener_diagnostics(
     _port: u16,
     _managed_pid: Option<u32>,
-) -> Result<Vec<TcpListenerDiagnostic>, String> {
+) -> crate::error::AppResult<Vec<TcpListenerDiagnostic>> {
     Ok(Vec::new())
 }
 
 #[cfg(windows)]
-pub(crate) fn windows_tcp_listener_uses_port(port: u16) -> Result<bool, String> {
+pub(crate) fn windows_tcp_listener_uses_port(port: u16) -> crate::error::AppResult<bool> {
     Ok(!windows_tcp_listener_diagnostics(port, None)?.is_empty())
 }
 
-pub(crate) fn port_is_available(port: u16) -> Result<bool, String> {
+pub(crate) fn port_is_available(port: u16) -> crate::error::AppResult<bool> {
     #[cfg(windows)]
     if windows_tcp_listener_uses_port(port)? {
         return Ok(false);
@@ -144,9 +144,9 @@ pub(crate) fn port_is_available(port: u16) -> Result<bool, String> {
 pub(crate) fn scan_available_port<F>(
     preferred: u16,
     mut available: F,
-) -> Result<Option<u16>, String>
+) -> crate::error::AppResult<Option<u16>>
 where
-    F: FnMut(u16) -> Result<bool, String>,
+    F: FnMut(u16) -> crate::error::AppResult<bool>,
 {
     for offset in 0..=100 {
         let candidate = preferred.saturating_add(offset);
@@ -157,29 +157,31 @@ where
     Ok(None)
 }
 
-pub(crate) fn select_available_port(preferred: u16) -> Result<u16, String> {
+pub(crate) fn select_available_port(preferred: u16) -> crate::error::AppResult<u16> {
     if let Some(port) = scan_available_port(preferred, port_is_available)? {
         return Ok(port);
     }
     TcpListener::bind(("127.0.0.1", 0))
         .and_then(|listener| listener.local_addr())
         .map(|address| address.port())
-        .map_err(|error| format!("无法为 MioProxy 分配可用 mixed-port：{error}"))
+        .map_err(|error| {
+            crate::error::AppError::from(format!("无法为 MioProxy 分配可用 mixed-port：{error}"))
+        })
 }
 
 pub(crate) fn select_available_port_from(
     preferred: u16,
     minimum: Option<u16>,
-) -> Result<u16, String> {
+) -> crate::error::AppResult<u16> {
     select_available_port(minimum.map_or(preferred, |port| preferred.max(port)))
 }
 
-pub(crate) fn controller_port(controller: &str) -> Result<u16, String> {
+pub(crate) fn controller_port(controller: &str) -> crate::error::AppResult<u16> {
     controller
         .rsplit_once(':')
         .and_then(|(_, port)| port.parse::<u16>().ok())
         .filter(|port| *port != 0)
-        .ok_or_else(|| "MioProxy Controller 地址无效".to_string())
+        .ok_or_else(|| crate::error::AppError::from("MioProxy Controller 地址无效".to_string()))
 }
 
 /// Applies MioProxy-owned listener settings to a generated runtime config.
@@ -189,7 +191,7 @@ pub(crate) fn prepare_runtime_resources_at(
     config_path: &Path,
     controller: &str,
     secret: &str,
-) -> Result<u16, String> {
+) -> crate::error::AppResult<u16> {
     prepare_runtime_resources_from_at(config_path, controller, secret, None)
 }
 
@@ -198,27 +200,28 @@ pub(crate) fn prepare_runtime_resources_from_at(
     controller: &str,
     secret: &str,
     minimum_mixed_port: Option<u16>,
-) -> Result<u16, String> {
+) -> crate::error::AppResult<u16> {
     let content = read_text_file_at(config_path, "读取 MioProxy 运行配置")?
-        .ok_or_else(|| "MioProxy 运行配置不存在".to_string())?;
+        .ok_or_else(|| crate::error::AppError::from("MioProxy 运行配置不存在".to_string()))?;
     let mut value = serde_yaml::from_str::<Value>(&content)
         .map_err(|error| format!("MioProxy 运行配置无效：{error}"))?;
-    let map = value
-        .as_mapping_mut()
-        .ok_or_else(|| "MioProxy 运行配置根节点必须是 YAML 对象".to_string())?;
+    let map = value.as_mapping_mut().ok_or_else(|| {
+        crate::error::AppError::from("MioProxy 运行配置根节点必须是 YAML 对象".to_string())
+    })?;
 
     let preferred = configured_port(map, "mixed-port").unwrap_or(7890);
     let mixed_port = select_available_port_from(preferred, minimum_mixed_port)?;
     let controller_port = controller_port(controller)?;
     if !port_is_available(controller_port)? {
-        return Err(format!(
+        return Err((format!(
             "MioProxy Controller 端口 {controller_port} 已被占用；请先处理该资源冲突"
-        ));
+        ))
+        .into());
     }
     for key in ["port", "socks-port", "redir-port", "tproxy-port"] {
         if let Some(port) = configured_port(map, key) {
             if port != mixed_port && !port_is_available(port)? {
-                return Err(format!("MioProxy {key} 端口 {port} 已被占用"));
+                return Err((format!("MioProxy {key} 端口 {port} 已被占用")).into());
             }
         }
     }

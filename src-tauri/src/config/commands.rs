@@ -55,7 +55,7 @@ pub async fn config_preview(
 pub(crate) async fn apply_config(
     app: AppHandle,
     profile_id: String,
-) -> Result<ConfigApplyResult, String> {
+) -> crate::error::AppResult<ConfigApplyResult> {
     let data_dir = app_data_dir(&app)?;
     let built = build_value_at(&data_dir, &profile_id)?;
     let profile_name = built.profile.name.clone();
@@ -64,18 +64,22 @@ pub(crate) async fn apply_config(
     let yaml = serde_yaml::to_string(&built.value).map_err(|e| format!("生成最终配置失败：{e}"))?;
     let stable = config_path(&app)?;
     let candidate = candidate_path(&app)?;
-    let previous_stable = read_text_file_at(&stable, "读取当前 Runtime 配置")?
-        .ok_or_else(|| "当前 Runtime 配置不存在，拒绝无回滚点应用 Profile".to_string())?;
+    let previous_stable =
+        read_text_file_at(&stable, "读取当前 Runtime 配置")?.ok_or_else(|| {
+            crate::error::AppError::from(
+                "当前 Runtime 配置不存在，拒绝无回滚点应用 Profile".to_string(),
+            )
+        })?;
     write_atomic(&candidate, yaml.as_bytes())?;
     if let Err(error) = mihomo::ensure_managed_core(&app).await {
         let _ = remove_file(&candidate, "清理候选配置");
-        return Err(format!("Core 尚未 Ready，无法应用 Profile：{error}"));
+        return Err((format!("Core 尚未 Ready，无法应用 Profile：{error}")).into());
     }
     if let Err(error) =
         load_candidate_with_geodata(&data_dir, &candidate, &bundled_geodata_dirs(&app)).await
     {
         let _ = remove_file(&candidate, "清理候选配置");
-        return Err(format!("{error}；已保留当前配置"));
+        return Err((format!("{error}；已保留当前配置")).into());
     }
     let finish = async {
         verify_controller_runtime(Some(expected_tun)).await?;
@@ -91,20 +95,28 @@ pub(crate) async fn apply_config(
             )
             .await
             .map(|_| ())
+            .map_err(crate::error::AppError::from)
         } else {
-            Err("旧 Runtime 配置文件恢复失败".to_string())
+            Err(crate::error::AppError::from(
+                "旧 Runtime 配置文件恢复失败".to_string(),
+            ))
         };
         let _ = remove_file(&candidate, "清理候选配置");
-        return Err(match (stable_restore, controller_restore) {
+        return Err((match (stable_restore, controller_restore) {
             (Ok(()), Ok(())) => format!("应用 Profile 事务失败，已回滚：{error}"),
             (stable_result, controller_result) => format!(
                 "应用 Profile 事务失败：{error}；Runtime 回滚：{}；Controller 回滚：{}",
-                stable_result.err().unwrap_or_else(|| "成功".to_string()),
+                stable_result
+                    .err()
+                    .map(|e| e.message().to_string())
+                    .unwrap_or_else(|| "成功".to_string()),
                 controller_result
                     .err()
+                    .map(|e| e.message().to_string())
                     .unwrap_or_else(|| "成功".to_string())
             ),
-        });
+        })
+        .into());
     }
     let _ = remove_file(&candidate, "清理候选配置");
     Ok(ConfigApplyResult {
@@ -116,7 +128,9 @@ pub(crate) async fn apply_config(
     })
 }
 
-pub(crate) async fn verify_controller_runtime(expected_tun: Option<bool>) -> Result<(), String> {
+pub(crate) async fn verify_controller_runtime(
+    expected_tun: Option<bool>,
+) -> crate::error::AppResult<()> {
     let configs = mihomo::api_get("/configs")
         .await
         .map_err(|error| format!("Controller 配置回读失败：{error}"))?;
@@ -124,7 +138,7 @@ pub(crate) async fn verify_controller_runtime(expected_tun: Option<bool>) -> Res
         .await
         .map_err(|error| format!("Controller 代理组回读失败：{error}"))?;
     if !proxies.is_object() {
-        return Err("Controller /proxies 返回格式无效".to_string());
+        return Err(("Controller /proxies 返回格式无效".to_string()).into());
     }
     if let Some(expected) = expected_tun {
         let actual = configs
@@ -134,15 +148,15 @@ pub(crate) async fn verify_controller_runtime(expected_tun: Option<bool>) -> Res
             .and_then(|enabled| enabled.as_bool())
             .unwrap_or(false);
         if actual != expected {
-            return Err(format!(
-                "Controller TUN 回读不一致：期望 {expected}，实际 {actual}"
-            ));
+            return Err(
+                (format!("Controller TUN 回读不一致：期望 {expected}，实际 {actual}")).into(),
+            );
         }
     }
     Ok(())
 }
 
-pub async fn apply_profile(app: AppHandle, profile_id: String) -> Result<String, String> {
+pub async fn apply_profile(app: AppHandle, profile_id: String) -> crate::error::AppResult<String> {
     crate::ensure_mutations_allowed(&app)?;
     let _transition = crate::tun::lock_transitions().await;
     crate::tun::ensure_profile_apply_allowed(&app)?;
@@ -202,9 +216,9 @@ pub async fn dns_set(
 ) -> Result<OverrideSnapshot, crate::error::AppError> {
     let _transition = ensure_override_editable(&app).await?;
     let (mut value, _) = read_override_value(&app)?;
-    let map = value
-        .as_mapping_mut()
-        .ok_or_else(|| "本地 Override 根节点必须是 YAML 对象".to_string())?;
+    let map = value.as_mapping_mut().ok_or_else(|| {
+        crate::error::AppError::from("本地 Override 根节点必须是 YAML 对象".to_string())
+    })?;
     let existing_dns = map.remove(value_key("dns")).unwrap_or_else(empty_mapping);
     let mut dns = existing_dns;
     merge_values(&mut dns, dns_value(&settings));

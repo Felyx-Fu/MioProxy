@@ -137,7 +137,7 @@ fn state_path(app: &AppHandle) -> Result<PathBuf, String> {
 fn write_persisted(app: &AppHandle, state: &PersistedTunState) -> Result<(), String> {
     let path = state_path(app)?;
     let bytes = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
-    config::write_atomic(&path, &bytes)
+    config::write_atomic(&path, &bytes).map_err(String::from)
 }
 
 fn read_persisted(app: &AppHandle) -> Result<Option<PersistedTunState>, String> {
@@ -152,7 +152,7 @@ fn read_persisted(app: &AppHandle) -> Result<Option<PersistedTunState>, String> 
 
 fn clear_persisted(app: &AppHandle) -> Result<(), String> {
     let path = state_path(app)?;
-    config::remove_file(&path, "删除 TUN 恢复状态")
+    config::remove_file(&path, "删除 TUN 恢复状态").map_err(String::from)
 }
 
 #[cfg(windows)]

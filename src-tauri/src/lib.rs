@@ -97,7 +97,7 @@ pub fn run() {
             if let Err(error) = migration::ensure_current(app.handle()) {
                 if let Ok(mut migration_error) = app.state::<AppLifecycle>().migration_error.lock()
                 {
-                    *migration_error = Some(error.clone());
+                    *migration_error = Some(error.message().to_string());
                 }
                 diagnostics::error("migration", format!("配置迁移检查失败：{error}"));
             }

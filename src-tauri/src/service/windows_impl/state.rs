@@ -405,11 +405,11 @@ pub(crate) fn persist_core_recovery_state(
 ) -> Result<(), String> {
     let path = data_dir.join(CORE_RECOVERY_STATE_FILE);
     if state.failure_count == 0 {
-        return config::remove_file(&path, "清理 Service Core 恢复状态");
+        return config::remove_file(&path, "清理 Service Core 恢复状态").map_err(String::from);
     }
     let bytes =
         serde_json::to_vec_pretty(&state.to_persisted()).map_err(|error| error.to_string())?;
-    write_atomic(&path, &bytes)
+    write_atomic(&path, &bytes).map_err(String::from)
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -433,7 +433,7 @@ pub(crate) fn persist_service_core_owner(data_dir: &Path, pid: u32) -> Result<()
         pid,
     })
     .map_err(|error| error.to_string())?;
-    write_atomic(&data_dir.join(SERVICE_CORE_OWNER_FILE), &bytes)
+    write_atomic(&data_dir.join(SERVICE_CORE_OWNER_FILE), &bytes).map_err(String::from)
 }
 pub(crate) fn clear_service_core_owner_if_matches(data_dir: &Path, pid: u32) -> Result<(), String> {
     if read_persisted_service_core_pid_at(data_dir) == Some(pid) {
